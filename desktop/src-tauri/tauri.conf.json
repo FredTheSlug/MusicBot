@@ -5,7 +5,11 @@
   "identifier": "com.fredtheslug.musicbot.desktop",
   "build": {
     "frontendDist": "../ui",
-    "beforeBuildCommand": "node scripts/copy-fonts.js"
+    "beforeBuildCommand": "node scripts/copy-fonts.js",
+    "beforeDevCommand": {
+      "script": "node scripts/copy-fonts.js",
+      "wait": true
+    }
   },
   "app": {
     "withGlobalTauri": true,

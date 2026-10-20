@@ -336,7 +336,7 @@ test('theDesktopCopiesTheBotsFonts', (t) => {
   const want = tree(FONTS_DIR);
   assert.ok(want.length > 23 * 2, 'the bot\'s fonts: ' + want.length + ' files');
   const run = (cwd) => spawnSync(process.execPath, [script], { cwd: cwd, encoding: 'utf8' });
-  // twice, from the root and from desktop/ (npm run dev/build and tauri's beforeBuildCommand): the same files each time
+  // from desktop/ (tauri's beforeDevCommand and beforeBuildCommand) and from the root (by hand): the same files each time
   for (const cwd of [desktop, root, desktop]) {
     const done = run(cwd);
     assert.equal(done.status, 0, done.stderr);

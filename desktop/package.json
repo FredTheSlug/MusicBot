@@ -3,8 +3,8 @@
   "private": true,
   "version": "0.7.0",
   "scripts": {
-    "dev": "node scripts/copy-fonts.js && tauri dev",
-    "build": "node scripts/copy-fonts.js && tauri build",
+    "dev": "tauri dev",
+    "build": "tauri build",
     "test:js": "node --test \"bridge/*.test.js\" \"ui/mini-player/*.test.js\"",
     "tauri": "tauri"
   },

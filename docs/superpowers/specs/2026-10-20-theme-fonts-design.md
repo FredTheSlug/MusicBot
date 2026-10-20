@@ -85,8 +85,9 @@ The Fine-tune step's single font list becomes a **Fonts** section:
 
 ## 6. Mini-player (desktop 0.8.0)
 
-- The desktop build copies `src/main/resources/web/fonts/` into the app's UI files (a copy step run by both `npm run
-  dev` and the release build; the copy isn't committed), and the mini-player loads its `fonts.css`.
+- The desktop build copies `src/main/resources/web/fonts/` into the app's UI files (a copy step Tauri runs before
+  every `tauri dev` and `tauri build`, `npm run dev` and the release build included; the copy isn't committed), and
+  the mini-player loads its `fonts.css`.
 - `view.js` `FONT_STACKS` and `theme.rs` `FONTS` know all 23; a custom version uses its theme's main font.
 - A 0.7.0 app shows Inter for a font it doesn't know (both its Rust and its JS side already fall back), so a new bot
   breaks nothing there. "Match the panel" passes the panel's font stack as today.

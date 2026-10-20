@@ -417,11 +417,12 @@ test('aNewFontReachesTheMini', () => {
   }
 });
 
-test('theCspLetsInTheAppsOwnFontsOnly', () => {
+test('theAppLoadsItsOwnFontsOnly', () => {
   // the fonts are the app's own files now (ui/fonts/, copied from the bot's): an explicit font-src overrides
   // default-src, so it must name 'self', and nothing may still point at Google Fonts
   const conf = fs.readFileSync(path.join(__dirname, '..', '..', 'src-tauri', 'tauri.conf.json'), 'utf8');
-  const csp = JSON.parse(conf).app.security.csp;
+  const config = JSON.parse(conf);
+  const csp = config.app.security.csp;
   const directives = Object.fromEntries(csp.split(';').map((d) => d.trim()).filter(Boolean).map((d) => {
     const [name, ...sources] = d.split(/\s+/);
     return [name, sources];
@@ -430,6 +431,16 @@ test('theCspLetsInTheAppsOwnFontsOnly', () => {
   assert.deepEqual(directives['font-src'], ["'self'"], 'font-src: ' + directives['font-src']);
   assert.deepEqual(directives['style-src'], ["'self'", "'unsafe-inline'"], 'style-src: ' + directives['style-src']);
   assert.doesNotMatch(conf, /google|gstatic/i);
+
+  // every tauri build and tauri dev copies them first, however it is started (npm run build/dev, npx tauri dev, the
+  // release's tauri-action); dev waits for the copy, or the window could open before the fonts are there
+  const copy = 'node scripts/copy-fonts.js';
+  assert.equal(config.build.beforeBuildCommand, copy);
+  assert.deepEqual(config.build.beforeDevCommand, { script: copy, wait: true });
+  // and only then: the npm scripts leave the copy to tauri
+  const scripts = JSON.parse(fs.readFileSync(path.join(__dirname, '..', '..', 'package.json'), 'utf8')).scripts;
+  assert.equal(scripts.dev, 'tauri dev');
+  assert.equal(scripts.build, 'tauri build');
 });
 
 test('an unknown font is Inter', () => {
