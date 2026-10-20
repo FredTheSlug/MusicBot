@@ -475,6 +475,28 @@
           "is": "0.42"
         }
       },
+      "sumi": {
+        "html[data-theme=\"sumi\"]|--font-family": {
+          "why": "ruling T1-fix-1: the bot serves only the latin and latin-ext subsets of Noto Sans JP and Shippori Mincho now (web/fonts/, written by scripts/fonts.js), where Google served their Japanese slices too, so kana and kanji would fall to whatever face the browser picks (with lang=\"en\", maybe a Chinese-style one); the computer's own Japanese fonts ('Yu Gothic', 'Hiragino Sans') come just before the generic family, as in the custom themes' stacks (spec section 2). Latin text looks as before (fonts.test.js japaneseStacksNameTheComputersJapaneseFonts)",
+          "is": "'Noto Sans JP', 'Inter', -apple-system, BlinkMacSystemFont, 'Yu Gothic', 'Hiragino Sans', sans-serif"
+        },
+        "html[data-theme=\"sumi\"] .card-title|font-family": {
+          "why": "ruling T1-fix-1: the bot serves only the latin and latin-ext subsets of Noto Sans JP and Shippori Mincho now (web/fonts/, written by scripts/fonts.js), where Google served their Japanese slices too, so kana and kanji would fall to whatever face the browser picks (with lang=\"en\", maybe a Chinese-style one); the computer's own Japanese fonts ('Yu Mincho', 'Hiragino Mincho ProN') come just before the generic family, as in the custom themes' stacks (spec section 2). Latin text looks as before (fonts.test.js japaneseStacksNameTheComputersJapaneseFonts)",
+          "is": "'Shippori Mincho', 'Noto Sans JP', 'Yu Mincho', 'Hiragino Mincho ProN', serif"
+        },
+        "html[data-theme=\"sumi\"] .pane-header-row .card-title|font-family": {
+          "why": "ruling T1-fix-1: the bot serves only the latin and latin-ext subsets of Noto Sans JP and Shippori Mincho now (web/fonts/, written by scripts/fonts.js), where Google served their Japanese slices too, so kana and kanji would fall to whatever face the browser picks (with lang=\"en\", maybe a Chinese-style one); the computer's own Japanese fonts ('Yu Mincho', 'Hiragino Mincho ProN') come just before the generic family, as in the custom themes' stacks (spec section 2). Latin text looks as before (fonts.test.js japaneseStacksNameTheComputersJapaneseFonts)",
+          "is": "'Shippori Mincho', 'Noto Sans JP', 'Yu Mincho', 'Hiragino Mincho ProN', serif"
+        },
+        "html[data-theme=\"sumi\"] .pane-header-with-actions .card-title|font-family": {
+          "why": "ruling T1-fix-1: the bot serves only the latin and latin-ext subsets of Noto Sans JP and Shippori Mincho now (web/fonts/, written by scripts/fonts.js), where Google served their Japanese slices too, so kana and kanji would fall to whatever face the browser picks (with lang=\"en\", maybe a Chinese-style one); the computer's own Japanese fonts ('Yu Mincho', 'Hiragino Mincho ProN') come just before the generic family, as in the custom themes' stacks (spec section 2). Latin text looks as before (fonts.test.js japaneseStacksNameTheComputersJapaneseFonts)",
+          "is": "'Shippori Mincho', 'Noto Sans JP', 'Yu Mincho', 'Hiragino Mincho ProN', serif"
+        },
+        "html[data-theme=\"sumi\"] .playlist-header .card-title|font-family": {
+          "why": "ruling T1-fix-1: the bot serves only the latin and latin-ext subsets of Noto Sans JP and Shippori Mincho now (web/fonts/, written by scripts/fonts.js), where Google served their Japanese slices too, so kana and kanji would fall to whatever face the browser picks (with lang=\"en\", maybe a Chinese-style one); the computer's own Japanese fonts ('Yu Mincho', 'Hiragino Mincho ProN') come just before the generic family, as in the custom themes' stacks (spec section 2). Latin text looks as before (fonts.test.js japaneseStacksNameTheComputersJapaneseFonts)",
+          "is": "'Shippori Mincho', 'Noto Sans JP', 'Yu Mincho', 'Hiragino Mincho ProN', serif"
+        }
+      },
       "rasta": {
         "html[data-theme=\"rasta\"]|--card-shadow": {
           "why": "the green ring left the variable: the panel's own .card rule paints --card-shadow whatever the pieces (and in a custom theme it kept the built-in colour); it is Rasta's card style now, in its own unguarded .card rule (CARD_STYLE), so the cards look the same (--card-shadow is painted by .card rules only)",

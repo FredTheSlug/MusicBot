@@ -39,6 +39,7 @@ import com.sedmelluq.discord.lavaplayer.track.AudioPlaylist;
 import com.sedmelluq.discord.lavaplayer.track.AudioTrack;
 import com.google.gson.Gson;
 import io.javalin.Javalin;
+import io.javalin.config.JavalinConfig;
 import io.javalin.http.Context;
 import io.javalin.http.Cookie;
 import io.javalin.http.SameSite;
@@ -133,18 +134,35 @@ public class WebServer
         this.bot = bot;
     }
 
+    /**
+     * The panel's files at /web (src/main/resources/web), checked again on every page load; the fonts (web/fonts/) are
+     * kept for a week, so a load doesn't ask for them again and flash the fallback font. Not immutable: scripts/fonts.js
+     * may write new files under the same names. The fonts' handler comes first: the first handler that has a file serves it.
+     */
+    static void serveWebFiles(JavalinConfig config)
+    {
+        config.staticFiles.add(spec ->
+        {
+            spec.hostedPath = "/web/fonts";
+            spec.directory = "/web/fonts";
+            spec.location = Location.CLASSPATH;
+            spec.headers = Map.of("Cache-Control", "public, max-age=604800");
+        });
+        config.staticFiles.add(spec ->
+        {
+            spec.hostedPath = "/web";
+            spec.directory = "/web";
+            spec.location = Location.CLASSPATH;
+            spec.headers = Map.of("Cache-Control", "no-cache, must-revalidate, max-age=0");
+        });
+    }
+
     public void start()
     {
         int port = bot.getConfig().getWebPort();
         app = Javalin.create(config ->
         {
-            config.staticFiles.add(spec ->
-            {
-                spec.hostedPath = "/web";
-                spec.directory = "/web";
-                spec.location = Location.CLASSPATH;
-                spec.headers = Map.of("Cache-Control", "no-cache, must-revalidate, max-age=0");
-            });
+            serveWebFiles(config);
             config.http.maxRequestSize = 104857600L;
         });
 

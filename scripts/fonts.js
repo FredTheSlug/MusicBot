@@ -27,6 +27,7 @@ const LICENCES = 'https://raw.githubusercontent.com/google/fonts/main/';
 const USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) ' +
   'Chrome/141.0.0.0 Safari/537.36';
 const SUBSETS = ['latin', 'latin-ext'];
+const TIMEOUT_MS = 30000;
 
 /*
  * The fonts, in the panel's order (ThemeFile.FONTS, ThemeApply.FONT_STACKS): the name, the Google Fonts query, and the
@@ -72,15 +73,18 @@ function licencePath(name, exception) {
   return exception || 'ofl/' + name.toLowerCase().replace(/ /g, '') + '/OFL.txt';
 }
 
+/* One download, given up after TIMEOUT_MS (the answer's body included): a stalled connection stops the run. */
 async function get(url, what, headers) {
   let res;
+  let body;
   try {
-    res = await fetch(url, { headers: headers || {} });
+    res = await fetch(url, { headers: headers || {}, signal: AbortSignal.timeout(TIMEOUT_MS) });
+    if (res.status === 200) body = Buffer.from(await res.arrayBuffer());
   } catch (e) {
     throw new Error(what + ': ' + url + ' could not be fetched (' + e.message + ')');
   }
   if (res.status !== 200) throw new Error(what + ': ' + url + ' answered ' + res.status);
-  return Buffer.from(await res.arrayBuffer());
+  return body;
 }
 
 /* The kept @font-face rules of Google's stylesheet: [{ subset, style, weight, url, body }]. */

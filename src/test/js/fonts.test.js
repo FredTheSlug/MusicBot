@@ -23,6 +23,13 @@ const APACHE = ['Permanent Marker'];
 
 const LINK = '<link rel="stylesheet" href="/web/fonts/fonts.css">';
 
+/* The computer's own Japanese fonts a stack naming a Japanese font must also name: the bot serves only the latin
+   subsets, so kana and kanji come from these (else from whatever the browser picks, maybe a Chinese-style face). */
+const SYSTEM_JAPANESE = {
+  'Noto Sans JP': "'Yu Gothic', 'Hiragino Sans'",
+  'Shippori Mincho': "'Yu Mincho', 'Hiragino Mincho ProN'"
+};
+
 function javaList(name) {
   const m = new RegExp('List<String> ' + name + ' = list\\(([^;]*)\\);').exec(THEME_FILE);
   assert.ok(m, 'ThemeFile.' + name + ' not found');
@@ -110,6 +117,24 @@ test('everyStackEndsInAGenericFamily', () => {
   }
   assert.ok(ThemeApply.FONT_STACKS['Noto Sans JP'].includes("'Yu Gothic', 'Hiragino Sans'"));
   assert.ok(ThemeApply.FONT_STACKS['Shippori Mincho'].includes("'Yu Mincho', 'Hiragino Mincho ProN'"));
+});
+
+test('japaneseStacksNameTheComputersJapaneseFonts', () => {
+  // the built-in themes' own stacks (Sumi's text and titles) and the custom themes' stacks
+  const index = fs.readFileSync(path.join(WEB, 'index.html'), 'utf8');
+  const builtIn = [...index.matchAll(/(?:--font-family|font-family)\s*:\s*([^;{}]+);/g)].map((m) => m[1].trim());
+  const stacks = builtIn.concat(Object.values(ThemeApply.FONT_STACKS))
+    .filter((stack) => Object.keys(SYSTEM_JAPANESE).some((font) => stack.includes("'" + font + "'")));
+  assert.ok(stacks.length >= 4, 'stacks naming a Japanese font: ' + stacks.length);
+  for (const stack of stacks) {
+    // the stack's Japanese face is the first of the two it names
+    const named = Object.keys(SYSTEM_JAPANESE).filter((font) => stack.includes("'" + font + "'"))
+      .sort((a, b) => stack.indexOf("'" + a + "'") - stack.indexOf("'" + b + "'"));
+    const system = SYSTEM_JAPANESE[named[0]];
+    const at = stack.indexOf(system);
+    assert.ok(at > stack.indexOf("'" + named[0] + "'"), stack + ' names ' + system + ' after ' + named[0]);
+    assert.match(stack.slice(at + system.length), /, (sans-serif|serif)$/, stack + ': before the generic family');
+  }
 });
 
 test('noGoogleFontsLeft', () => {
