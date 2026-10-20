@@ -27,9 +27,9 @@ import org.junit.Test;
 import static org.junit.Assert.*;
 
 /**
- * The panel's files at /web, served by the web server's own static-files setup: the fonts (web/fonts/) are kept by the
- * browser for a week, so a page load doesn't ask for them again and flash the fallback font; everything else is checked
- * on every load, so a new panel is seen at once.
+ * The panel's files at /web, served by the web server's own static-files setup: the font files (web/fonts/) are kept by
+ * the browser for a week, so a page load doesn't ask for them again and flash the fallback font; everything else,
+ * fonts.css included, is checked on every load, so a new panel or a new font is seen at once.
  */
 public class WebFilesCacheTest
 {
@@ -66,9 +66,17 @@ public class WebFilesCacheTest
         assertEquals("font/woff2", font.headers().firstValue("Content-Type").orElse(null));
         assertEquals("wOF2", new String(font.body(), 0, 4, StandardCharsets.ISO_8859_1));
 
+    }
+
+    /* fonts.css names the font files: a release that adds or renames a font must reach returning browsers at once. */
+    @Test
+    public void theFontsStylesheetIsCheckedOnEveryLoad() throws Exception
+    {
         HttpResponse<byte[]> css = get("/web/fonts/fonts.css");
         assertEquals(200, css.statusCode());
-        assertEquals(A_WEEK, css.headers().firstValue("Cache-Control").orElse(null));
+        assertEquals(NO_CACHE, css.headers().firstValue("Cache-Control").orElse(null));
+        assertTrue(css.headers().firstValue("Content-Type").orElse("").startsWith("text/css"));
+        assertTrue(new String(css.body(), StandardCharsets.UTF_8).contains("@font-face"));
     }
 
     @Test

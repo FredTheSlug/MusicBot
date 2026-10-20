@@ -135,9 +135,11 @@ public class WebServer
     }
 
     /**
-     * The panel's files at /web (src/main/resources/web), checked again on every page load; the fonts (web/fonts/) are
-     * kept for a week, so a load doesn't ask for them again and flash the fallback font. Not immutable: scripts/fonts.js
-     * may write new files under the same names. The fonts' handler comes first: the first handler that has a file serves it.
+     * The panel's files at /web (src/main/resources/web), checked again on every page load; the font files (web/fonts/)
+     * are kept for a week, so a load doesn't ask for them again and flash the fallback font. Not immutable:
+     * scripts/fonts.js may write new files under the same names. The fonts' handler comes first: the first handler that
+     * has a file serves it. It skips fonts.css, which falls through to the /web handler and is checked on every load too:
+     * the stylesheet names the font files, so a release that adds or renames a font reaches returning browsers at once.
      */
     static void serveWebFiles(JavalinConfig config)
     {
@@ -147,6 +149,7 @@ public class WebServer
             spec.directory = "/web/fonts";
             spec.location = Location.CLASSPATH;
             spec.headers = Map.of("Cache-Control", "public, max-age=604800");
+            spec.skipFileFunction = req -> req.getRequestURI().endsWith("/fonts.css");
         });
         config.staticFiles.add(spec ->
         {
