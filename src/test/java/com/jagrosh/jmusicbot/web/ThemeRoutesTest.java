@@ -87,7 +87,7 @@ public class ThemeRoutesTest
     private static final String NOT_A_PICTURE = "That file isn't a picture we can use (JPG, PNG, WebP or GIF)";
     private static final String TOO_LARGE = "Pictures can be up to 8 MB";
     private static final Set<String> THEME_KEYS = keys("id", "name", "owner", "visibility", "hiddenByOwner", "mine", "version",
-            "updatedAt", "base", "decorationsOff", "colors", "radiusScale", "font", "background", "mini");
+            "updatedAt", "base", "decorationsOff", "colors", "radiusScale", "font", "panelFonts", "background", "mini");
     private static final String[] QUIET = {"io.javalin", "org.eclipse.jetty", "com.jagrosh.jmusicbot.theme",
             "com.jagrosh.jmusicbot.web.ThemeRoutes"};
 
@@ -614,6 +614,66 @@ public class ThemeRoutesTest
     }
 
     @Test
+    public void titleAndPanelFontsAreSavedAndSent() throws Exception
+    {
+        // a theme without them says so: no title font, an empty set of panel fonts
+        JSONObject plain = ok(createTheme(themeJson("Plain", "public"), null));
+        assertEquals(THEME_KEYS, plain.keySet());
+        assertFalse(plain.toString(), plain.has("titleFont"));
+        assertEquals(0, plain.getJSONObject("panelFonts").length());
+
+        // sent with the theme, kept, and sent back: the panel's own font even when it is the main one
+        JSONObject fonts = new JSONObject().put("queue", "Space Mono").put("lyrics", "Playfair Display").put("history", "Bebas Neue");
+        JSONObject sent = themeJson("Fonty", "public").put("font", "Bebas Neue").put("titleFont", "Pacifico").put("panelFonts", fonts);
+        JSONObject created = ok(createTheme(sent, null));
+        Set<String> withTitle = new HashSet<>(THEME_KEYS);
+        withTitle.add("titleFont");
+        assertEquals(withTitle, created.keySet());
+        assertEquals("Bebas Neue", created.getString("font"));
+        assertEquals("Pacifico", created.getString("titleFont"));
+        assertTrue(created.toString(), created.getJSONObject("panelFonts").similar(fonts));
+        assertTrue(created.toString(), created.similar(themeNamed(list(ALICE), "Fonty")));
+        assertTrue("others see the same", created.getJSONObject("panelFonts").similar(themeNamed(list(BOB), "Fonty").getJSONObject("panelFonts")));
+        assertEquals("Pacifico", themeNamed(list(BOB), "Fonty").getString("titleFont"));
+
+        // the file holds them
+        user.set(ALICE);
+        JSONObject file = new JSONObject(new String(Files.readAllBytes(themesDir.resolve(created.getString("id") + ".json")),
+                StandardCharsets.UTF_8));
+        assertEquals("Pacifico", file.getString("titleFont"));
+        assertTrue(file.toString(), file.getJSONObject("panelFonts").similar(fonts));
+
+        // an edit changes them, and one that sends none (or a null title) clears them
+        String id = created.getString("id");
+        JSONObject changed = themeJson("Fonty", "public").put("titleFont", "Cinzel")
+                .put("panelFonts", new JSONObject().put("queue", "Orbitron"));
+        JSONObject edited = ok(editTheme(id, changed, null, 1, false));
+        assertEquals(2, edited.getLong("version"));
+        assertEquals("Outfit", edited.getString("font"));
+        assertEquals("Cinzel", edited.getString("titleFont"));
+        assertTrue(edited.toString(), edited.getJSONObject("panelFonts").similar(new JSONObject().put("queue", "Orbitron")));
+        assertTrue(edited.toString(), edited.similar(themeNamed(list(ALICE), "Fonty")));
+
+        JSONObject cleared = ok(editTheme(id, themeJson("Fonty", "public").put("titleFont", JSONObject.NULL), null, 2, false));
+        assertEquals(THEME_KEYS, cleared.keySet());
+        assertEquals(0, cleared.getJSONObject("panelFonts").length());
+        JSONObject again = new JSONObject(new String(Files.readAllBytes(themesDir.resolve(id + ".json")), StandardCharsets.UTF_8));
+        assertFalse(again.toString(), again.has("titleFont"));
+        assertEquals(0, again.getJSONObject("panelFonts").length());
+
+        // an edit that is refused keeps what was there
+        JSONObject set = ok(editTheme(id, themeJson("Fonty", "public").put("titleFont", "Rubik")
+                .put("panelFonts", new JSONObject().put("playlists", "Righteous")), null, 3, false));
+        assertEquals(4, set.getLong("version"));
+        assertEquals("Panel must be one of the panels", error(editTheme(id, themeJson("Fonty", "public").put("titleFont", "Inter")
+                .put("panelFonts", new JSONObject().put("sidebar", "Inter")), null, 4, false), 400));
+        JSONObject kept = themeNamed(list(ALICE), "Fonty");
+        assertEquals(4, kept.getLong("version"));
+        assertEquals("Rubik", kept.getString("titleFont"));
+        assertTrue(kept.toString(), kept.getJSONObject("panelFonts").similar(new JSONObject().put("playlists", "Righteous")));
+    }
+
+    @Test
     public void fifteenColourClientsStillWork() throws Exception
     {
         // a panel from before the pieces: 15 colors (14 for the mini-player) and the effects flag
@@ -676,7 +736,8 @@ public class ThemeRoutesTest
      * which gets its result: a theme is left out without {@code id} ({@code [a-z0-9]{12}}), the {@code mini} object, a
      * {@code base} it knows, and all 14 colors in {@code mini.colors}; the rest it reads with a fallback (name, owner name,
      * mine, visibility, hiddenByOwner, font, mini.dim, mini.useImage and the picture's link), so those are listed too when
-     * they aren't what it reads. Keys it doesn't know (decorationsOff, the 15th and 16th colors) it never looks at.
+     * they aren't what it reads (a font it doesn't have shows as Inter and the theme stays). Keys it doesn't know
+     * (decorationsOff, the 15th and 16th colors, titleFont, panelFonts) it never looks at.
      */
     private static List<String> zeroSixTrips(JSONObject theme)
     {
@@ -747,6 +808,9 @@ public class ThemeRoutesTest
         oldPanel.getJSONObject("mini").put("colors", oldColors(false));
         ok(createTheme(oldPanel, null));
         ok(createTheme(themeJson("No mini-player", "public"), null));
+        // a theme with the fonts of 0.8.0: a main font the 0.6.0 app doesn't have, a title font and a font per panel
+        ok(createTheme(withMini(themeJson("New fonts", "public"), false).put("font", "Bebas Neue").put("titleFont", "Pacifico")
+                .put("panelFonts", new JSONObject().put("queue", "Space Mono").put("lyrics", "Bebas Neue")), null));
         JSONObject made = ok(createTheme(withMini(themeJson("Saved long ago", "public"), false).put("base", "cipher"), null));
         Path path = themesDir.resolve(made.getString("id") + ".json");
         JSONObject file = new JSONObject(new String(Files.readAllBytes(path), StandardCharsets.UTF_8));
@@ -761,7 +825,7 @@ public class ThemeRoutesTest
             JSONObject list = list(who);
             // custom_minis reads data.themes
             JSONArray themes = list.getJSONArray("themes");
-            assertEquals(5, themes.length());
+            assertEquals(6, themes.length());
             for(int i = 0; i < themes.length(); i++)
             {
                 JSONObject theme = themes.getJSONObject(i);
@@ -772,7 +836,18 @@ public class ThemeRoutesTest
                     assertEquals("left out, as it always was", Arrays.asList("mini"), trips);
                     continue;
                 }
-                assertEquals(who.getName() + ": " + name + " " + theme, new ArrayList<String>(), trips);
+                if(name.equals("New fonts"))
+                {
+                    // kept, with its other values: only the font is not one it has, and it shows that as Inter. The
+                    // title font and the panel fonts are keys it never looks at.
+                    assertEquals(who.getName() + ": " + name + " " + theme, Arrays.asList("font"), trips);
+                    assertEquals("Bebas Neue", theme.getString("font"));
+                    assertEquals("Pacifico", theme.getString("titleFont"));
+                    assertEquals(2, theme.getJSONObject("panelFonts").length());
+                }
+                else
+                    assertEquals(who.getName() + ": " + name + " " + theme, new ArrayList<String>(), trips);
+                assertTrue(name + " " + theme, theme.get("panelFonts") instanceof JSONObject);
                 // the 14 colors it shows are the theme's own, whatever else is in there now
                 JSONObject colors = theme.getJSONObject("mini").getJSONObject("colors");
                 for(String slot : ZERO_SIX_MINI_SLOTS)
@@ -791,6 +866,10 @@ public class ThemeRoutesTest
                 .put("mini", new JSONObject(served.getJSONObject("mini").toString()).put("colors",
                         new JSONObject(served.getJSONObject("mini").getJSONObject("colors").toString()).put("accent", "blue")))));
         assertEquals(Arrays.asList("id"), zeroSixTrips(new JSONObject(served.toString()).put("id", "custom:x")));
+        assertEquals(Arrays.asList("font"), zeroSixTrips(new JSONObject(served.toString()).put("font", "Pacifico")));
+        // the new keys are not among the rules: whatever they hold, the app reads the theme as before
+        assertEquals(new ArrayList<String>(), zeroSixTrips(new JSONObject(served.toString()).put("titleFont", "Pacifico")
+                .put("panelFonts", new JSONObject().put("queue", "Space Mono"))));
     }
 
     @Test
@@ -1091,6 +1170,15 @@ public class ThemeRoutesTest
                 t -> t.getJSONObject("mini").getJSONObject("colors").put("decoExtra", "pink"));
         assertBad("Decorations must be a list of piece names", t -> t.put("decorationsOff", "edge"));
         assertBad("Decorations must be a list of piece names", t -> t.put("decorationsOff", new JSONArray().put(7)));
+        assertBad("Font must be one of the fonts offered", t -> t.put("titleFont", "Wingdings"));
+        assertBad("Font must be one of the fonts offered", t -> t.put("titleFont", 7));
+        assertBad("Panel fonts must be a set of panel names and fonts", t -> t.put("panelFonts", "queue"));
+        assertBad("Panel fonts must be a set of panel names and fonts", t -> t.put("panelFonts", new JSONArray().put("queue")));
+        assertBad("Panel must be one of the panels", t -> t.put("panelFonts", new JSONObject().put("sidebar", "Inter")));
+        assertBad("Panel must be one of the panels",
+                t -> t.put("panelFonts", new JSONObject().put("queue", "Inter").put("Queue", "Inter")));
+        assertBad("Font must be one of the fonts offered", t -> t.put("panelFonts", new JSONObject().put("queue", "Wingdings")));
+        assertBad("Font must be one of the fonts offered", t -> t.put("panelFonts", new JSONObject().put("queue", 7)));
         assertNothingStored();
 
         // background settings need a picture, and a picture needs settings

@@ -57,6 +57,12 @@ public class ThemeFile
             "Bungee", "Righteous", "Orbitron", "Permanent Marker", "Pacifico", "Playfair Display", "Cinzel", "Press Start 2P",
             "Space Mono");
     /**
+     * The panels that can have a font of their own, in the order of the panel's pane list (index.html
+     * {@code PANE_IDS_ORDER}); {@link #getPanelFonts} lists them in this order.
+     */
+    public static final List<String> PANES = list("lyrics", "now-playing", "add-music", "history", "frequent", "playlists",
+            "queue");
+    /**
      * The 16 color slots every theme has, in the order of the file. The last, {@code decoExtra} (the extra decoration
      * color, {@code #rrggbb} only), came later: a theme read without it gets its starting theme's own ({@link ThemePieces}).
      */
@@ -91,6 +97,8 @@ public class ThemeFile
     private static final String FONT = "Font must be one of the fonts offered";
     private static final String DARKEN = "Background darken";
     private static final String PIECES = "Decorations must be a list of piece names";
+    private static final String PANEL = "Panel must be one of the panels";
+    private static final String PANEL_FONTS = "Panel fonts must be a set of panel names and fonts";
 
     private String id;
     private String name;
@@ -105,6 +113,8 @@ public class ThemeFile
     private Map<String, String> colors;
     private int radiusScale = 100;
     private String font;
+    private String titleFont;
+    private Map<String, String> panelFonts = Collections.emptyMap();
     private Background background;
     private Mini mini;
 
@@ -264,6 +274,37 @@ public class ThemeFile
         this.font = choice(font, FONTS, FONT);
     }
 
+    /** The font of the panel's title, one of {@link #FONTS}; null is the starting theme's own. */
+    public String getTitleFont()
+    {
+        return titleFont;
+    }
+
+    /** One of {@link #FONTS}, or null for the starting theme's own. */
+    public void setTitleFont(String titleFont)
+    {
+        this.titleFont = titleFont == null ? null : choice(titleFont, FONTS, FONT);
+    }
+
+    /**
+     * The panels that have a font of their own, by pane id from {@link #PANES}, in that order; read-only. A panel not
+     * in here follows the main font. A panel given the main font itself is in here all the same: it keeps its own.
+     * Empty when none has one.
+     */
+    public Map<String, String> getPanelFonts()
+    {
+        return panelFonts;
+    }
+
+    /**
+     * Needs pane ids from {@link #PANES} and fonts from {@link #FONTS}; kept in {@link #PANES} order, as a copy. Null is
+     * none. Changing the starting theme ({@link #setBase}) leaves them as they are.
+     */
+    public void setPanelFonts(Map<String, String> fonts)
+    {
+        this.panelFonts = checkPanelFonts(fonts);
+    }
+
     /** The background picture settings, or null for none. */
     public Background getBackground()
     {
@@ -289,9 +330,11 @@ public class ThemeFile
     /**
      * Parses file text; throws {@link IllegalArgumentException} when it is not a format 1 theme or any
      * value is not allowed. Optional: {@code hiddenByOwner}, {@code decorationsOff}, {@code effects},
-     * {@code colors.decoExtra}, {@code version}, {@code createdAt}, {@code updatedAt}, {@code background},
-     * {@code mini} and its {@code colors.decoExtra} (flags default to false). A theme saved before the pieces is
-     * converted as it is read (see {@link #valuesFromClient}); {@link #toJson} writes the new form.
+     * {@code colors.decoExtra}, {@code titleFont}, {@code panelFonts}, {@code version}, {@code createdAt},
+     * {@code updatedAt}, {@code background}, {@code mini} and its {@code colors.decoExtra} (flags default to false; a
+     * theme without {@code titleFont} (or with it null) has the starting theme's own, one without {@code panelFonts}
+     * none). A theme saved before the pieces is converted as it is read (see {@link #valuesFromClient});
+     * {@link #toJson} writes the new form.
      */
     public static ThemeFile fromJson(String text)
     {
@@ -330,7 +373,7 @@ public class ThemeFile
 
     /**
      * Reads only the values a browser may set: name, visibility, base, decorationsOff, colors, radiusScale, font,
-     * background (dim, blur, fit, but never the picture) and mini. Id, owner, version, timestamps,
+     * titleFont, panelFonts, background (dim, blur, fit, but never the picture) and mini. Id, owner, version, timestamps,
      * hiddenByOwner and any picture name in the input are ignored. Throws {@link IllegalArgumentException}
      * with a message for the user that names the field.
      * <p>
@@ -365,6 +408,8 @@ public class ThemeFile
         setColors(colorsFrom(json.opt("colors"), COLOR_SLOTS, "", base));
         setRadiusScale(checkRange(json.opt("radiusScale"), 0, 200, "Corners"));
         setFont(textOf(json.opt("font")));
+        titleFont = readTitleFont(json.opt("titleFont"));
+        panelFonts = checkPanelFonts(readPanelFonts(json.opt("panelFonts")));
         setBackground(readBackground(json.opt("background"), withImage));
         setMini(readMini(json.opt("mini"), base));
     }
@@ -393,6 +438,9 @@ public class ThemeFile
         root.put("colors", new JSONObject(colors));
         root.put("radiusScale", radiusScale);
         root.put("font", font);
+        if(titleFont != null)
+            root.put("titleFont", titleFont);
+        root.put("panelFonts", new JSONObject(panelFonts));
         if(background != null)
         {
             root.put("background", new JSONObject().put("image", background.getImage()).put("dim", background.getDim())
@@ -460,6 +508,51 @@ public class ThemeFile
             ids.add((String) id);
         }
         return ids;
+    }
+
+    /** A {@code titleFont} as given: one of {@link #FONTS}, or null when there is none or it is null (the starting theme's own). */
+    private static String readTitleFont(Object raw)
+    {
+        if(raw == null || JSONObject.NULL.equals(raw))
+            return null;
+        return choice(raw, FONTS, FONT);
+    }
+
+    /** A {@code panelFonts} object as given (checked by {@link #checkPanelFonts}), or null when there is none or it is null. */
+    private static Map<String, Object> readPanelFonts(Object raw)
+    {
+        if(raw == null || JSONObject.NULL.equals(raw))
+            return null;
+        if(!(raw instanceof JSONObject))
+            throw new IllegalArgumentException(PANEL_FONTS);
+        JSONObject json = (JSONObject) raw;
+        Map<String, Object> given = new LinkedHashMap<>();
+        for(String pane : json.keySet())
+            given.put(pane, json.get(pane));
+        return given;
+    }
+
+    /**
+     * A read-only copy of {@code given} in {@link #PANES} order, which may only have panes from there and fonts from
+     * {@link #FONTS}; null is none.
+     */
+    private static Map<String, String> checkPanelFonts(Map<String, ?> given)
+    {
+        if(given == null || given.isEmpty())
+            return Collections.emptyMap();
+        for(Map.Entry<String, ?> entry : given.entrySet())
+        {
+            if(!PANES.contains(entry.getKey()))
+                throw new IllegalArgumentException(PANEL);
+            choice(entry.getValue(), FONTS, FONT);
+        }
+        Map<String, String> checked = new LinkedHashMap<>();
+        for(String pane : PANES)
+        {
+            if(given.containsKey(pane))
+                checked.put(pane, (String) given.get(pane));
+        }
+        return Collections.unmodifiableMap(checked);
     }
 
     /** The ids that are pieces of {@code base}, each once, in the order given; read-only. */

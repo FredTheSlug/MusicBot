@@ -17,6 +17,7 @@ package com.jagrosh.jmusicbot.theme;
 
 import java.time.Instant;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -290,7 +291,8 @@ public class ThemeFileTest
     {
         JSONObject minimal = new JSONObject(ThemeFile.fromJson(fileJson().toString()).toJson());
         assertEquals(new HashSet<>(Arrays.asList("format", "id", "name", "owner", "visibility", "hiddenByOwner", "version",
-                "createdAt", "updatedAt", "base", "decorationsOff", "colors", "radiusScale", "font")), minimal.keySet());
+                "createdAt", "updatedAt", "base", "decorationsOff", "colors", "radiusScale", "font", "panelFonts")), minimal.keySet());
+        assertEquals("no panel fonts: an empty object", 0, minimal.getJSONObject("panelFonts").length());
         assertEquals(1, minimal.getJSONArray("decorationsOff").length());
         assertEquals("edge", minimal.getJSONArray("decorationsOff").getString(0));
         assertEquals("#f0abfc", minimal.getJSONObject("colors").getString("decoExtra"));
@@ -453,6 +455,229 @@ public class ThemeFileTest
         }
         assertRejected(json -> json.put("font", "Comic Sans"));
         assertThrows(IllegalArgumentException.class, () -> new ThemeFile().setFont("Comic Sans"));
+    }
+
+    private static final String FONT_MESSAGE = "Font must be one of the fonts offered";
+    private static final String PANEL_MESSAGE = "Panel must be one of the panels";
+    private static final String PANEL_FONTS_MESSAGE = "Panel fonts must be a set of panel names and fonts";
+
+    private static JSONObject panelFonts(String... paneAndFont)
+    {
+        JSONObject fonts = new JSONObject();
+        for(int i = 0; i < paneAndFont.length; i += 2)
+            fonts.put(paneAndFont[i], paneAndFont[i + 1]);
+        return fonts;
+    }
+
+    private static List<String> keysOf(Map<String, String> map)
+    {
+        return Arrays.asList(map.keySet().toArray(new String[0]));
+    }
+
+    @Test
+    public void titleFontMustBeAListedFont()
+    {
+        assertAccepted(json -> json.put("titleFont", "Bebas Neue"), theme -> assertEquals("Bebas Neue", theme.getTitleFont()));
+        for(String font : TWENTY_THREE_FONTS)
+            assertAccepted(json -> json.put("titleFont", font), theme -> assertEquals(font, theme.getTitleFont()));
+        for(String bad : new String[]{"Wingdings", "bebas neue", "Bebas  Neue", "", "Inter;x", "Inter, sans-serif", "Outfit\n"})
+        {
+            assertRejected(json -> json.put("titleFont", bad));
+            assertEquals(FONT_MESSAGE, messageFor(json -> json.put("titleFont", bad)));
+        }
+        for(Object notText : new Object[]{1, true, new JSONArray().put("Inter"), new JSONObject().put("Inter", "Inter")})
+            assertRejected(json -> json.put("titleFont", notText));
+        // null, like an absent key, is the starting theme's own
+        assertAccepted(json -> json.put("titleFont", JSONObject.NULL), theme -> assertNull(theme.getTitleFont()));
+        assertAccepted(json -> json.remove("titleFont"), theme -> assertNull(theme.getTitleFont()));
+
+        ThemeFile theme = new ThemeFile();
+        assertNull(theme.getTitleFont());
+        assertThrows(IllegalArgumentException.class, () -> theme.setTitleFont("Wingdings"));
+        assertNull(theme.getTitleFont());
+        theme.setTitleFont("Cinzel");
+        assertEquals("Cinzel", theme.getTitleFont());
+        theme.setTitleFont(null);
+        assertNull(theme.getTitleFont());
+    }
+
+    @Test
+    public void panelFontsOnlyForKnownPanes()
+    {
+        assertEquals(Arrays.asList("lyrics", "now-playing", "add-music", "history", "frequent", "playlists", "queue"), ThemeFile.PANES);
+        assertAccepted(json -> json.put("panelFonts", panelFonts("queue", "Space Mono")),
+                theme -> assertEquals(Collections.singletonMap("queue", "Space Mono"), theme.getPanelFonts()));
+        for(String pane : ThemeFile.PANES)
+            assertAccepted(json -> json.put("panelFonts", panelFonts(pane, "Pacifico")),
+                    theme -> assertEquals(Collections.singletonMap(pane, "Pacifico"), theme.getPanelFonts()));
+        for(String font : TWENTY_THREE_FONTS)
+            assertAccepted(json -> json.put("panelFonts", panelFonts("history", font)),
+                    theme -> assertEquals(font, theme.getPanelFonts().get("history")));
+
+        for(String pane : new String[]{"sidebar", "Queue", " queue", "queue ", "now_playing", "", "__proto__", "queue\"]{x", "../queue"})
+        {
+            assertRejected(json -> json.put("panelFonts", panelFonts(pane, "Inter")));
+            assertEquals(PANEL_MESSAGE, messageFor(json -> json.put("panelFonts", panelFonts(pane, "Inter"))));
+        }
+        for(String font : new String[]{"Wingdings", "inter", "", "Inter;x", "Inter, sans-serif"})
+        {
+            assertRejected(json -> json.put("panelFonts", panelFonts("queue", font)));
+            assertEquals(FONT_MESSAGE, messageFor(json -> json.put("panelFonts", panelFonts("queue", font))));
+        }
+        for(Object notText : new Object[]{1, true, JSONObject.NULL, new JSONArray().put("Inter")})
+        {
+            assertRejected(json -> json.put("panelFonts", new JSONObject().put("queue", notText)));
+            assertEquals(FONT_MESSAGE, messageFor(json -> json.put("panelFonts", new JSONObject().put("queue", notText))));
+        }
+        // one bad entry spoils the lot
+        assertRejected(json -> json.put("panelFonts", panelFonts("queue", "Inter", "sidebar", "Inter")));
+        assertRejected(json -> json.put("panelFonts", panelFonts("queue", "Inter", "lyrics", "Wingdings")));
+
+        // it has to be an object (or null/absent: none)
+        for(Object notAnObject : new Object[]{"queue", "Inter", 1, true, new JSONArray(), new JSONArray().put("queue")})
+        {
+            assertRejected(json -> json.put("panelFonts", notAnObject));
+            assertEquals(PANEL_FONTS_MESSAGE, messageFor(json -> json.put("panelFonts", notAnObject)));
+        }
+        assertAccepted(json -> json.put("panelFonts", JSONObject.NULL), theme -> assertEquals(Collections.emptyMap(), theme.getPanelFonts()));
+        assertAccepted(json -> json.put("panelFonts", new JSONObject()), theme -> assertEquals(Collections.emptyMap(), theme.getPanelFonts()));
+        assertAccepted(json -> json.remove("panelFonts"), theme -> assertEquals(Collections.emptyMap(), theme.getPanelFonts()));
+    }
+
+    @Test
+    public void panelFontsKeepPaneOrder()
+    {
+        assertAccepted(json -> json.put("panelFonts", panelFonts("queue", "Space Mono", "lyrics", "Cinzel")),
+                theme -> assertEquals(Arrays.asList("lyrics", "queue"), keysOf(theme.getPanelFonts())));
+        assertAccepted(json -> json.put("panelFonts", panelFonts("queue", "Inter", "playlists", "Inter", "history", "Inter",
+                        "now-playing", "Inter", "frequent", "Inter", "lyrics", "Inter", "add-music", "Inter")),
+                theme -> assertEquals(ThemeFile.PANES, keysOf(theme.getPanelFonts())));
+
+        // and after a trip through the file
+        ThemeFile theme = ThemeFile.fromJson(fileJson().put("panelFonts", panelFonts("queue", "Space Mono", "lyrics", "Cinzel")).toString());
+        ThemeFile back = ThemeFile.fromJson(theme.toJson());
+        assertEquals(Arrays.asList("lyrics", "queue"), keysOf(back.getPanelFonts()));
+        assertEquals("Cinzel", back.getPanelFonts().get("lyrics"));
+        assertEquals("Space Mono", back.getPanelFonts().get("queue"));
+
+        // the setter orders them the same way, whatever order its map has
+        Map<String, String> given = new LinkedHashMap<>();
+        given.put("queue", "Rubik");
+        given.put("add-music", "Outfit");
+        ThemeFile made = new ThemeFile();
+        made.setPanelFonts(given);
+        assertEquals(Arrays.asList("add-music", "queue"), keysOf(made.getPanelFonts()));
+    }
+
+    @Test
+    public void panelFontsAreReadOnlyAndCopied()
+    {
+        ThemeFile theme = new ThemeFile();
+        assertEquals(Collections.emptyMap(), theme.getPanelFonts());
+        assertThrows(UnsupportedOperationException.class, () -> theme.getPanelFonts().put("queue", "Inter"));
+        Map<String, String> given = new LinkedHashMap<>();
+        given.put("queue", "Rubik");
+        theme.setPanelFonts(given);
+        given.put("lyrics", "Cinzel"); // the caller's map is not the theme's
+        given.put("sidebar", "Inter");
+        assertEquals(Collections.singletonMap("queue", "Rubik"), theme.getPanelFonts());
+        assertThrows(UnsupportedOperationException.class, () -> theme.getPanelFonts().put("lyrics", "Inter"));
+        assertThrows(UnsupportedOperationException.class, () -> theme.getPanelFonts().remove("queue"));
+
+        // a bad map changes nothing; null is none
+        assertThrows(IllegalArgumentException.class, () -> theme.setPanelFonts(Collections.singletonMap("sidebar", "Inter")));
+        assertThrows(IllegalArgumentException.class, () -> theme.setPanelFonts(Collections.singletonMap("queue", "Wingdings")));
+        assertThrows(IllegalArgumentException.class, () -> theme.setPanelFonts(Collections.singletonMap("queue", null)));
+        assertThrows(IllegalArgumentException.class, () -> theme.setPanelFonts(Collections.singletonMap(null, "Inter")));
+        assertEquals(Collections.singletonMap("queue", "Rubik"), theme.getPanelFonts());
+        theme.setPanelFonts(null);
+        assertEquals(Collections.emptyMap(), theme.getPanelFonts());
+    }
+
+    @Test
+    public void aPanelMayUseTheMainFont()
+    {
+        // only an absent key means "follow the main font"; a panel given the main font itself keeps its own entry
+        assertAccepted(json -> json.put("font", "Inter").put("panelFonts", panelFonts("queue", "Inter")),
+                theme -> assertEquals(Collections.singletonMap("queue", "Inter"), theme.getPanelFonts()));
+        ThemeFile theme = ThemeFile.fromJson(fileJson().put("font", "Inter").put("panelFonts", panelFonts("queue", "Inter")).toString());
+        assertEquals("Inter", theme.getFont());
+        assertEquals(Collections.singletonMap("queue", "Inter"), ThemeFile.fromJson(theme.toJson()).getPanelFonts());
+        assertEquals("Inter", new JSONObject(theme.toJson()).getJSONObject("panelFonts").getString("queue"));
+        // and the same for the title
+        assertAccepted(json -> json.put("font", "Inter").put("titleFont", "Inter"), t -> assertEquals("Inter", t.getTitleFont()));
+    }
+
+    @Test
+    public void oldThemesHaveNoTitleOrPanelFonts()
+    {
+        // a file from before the fonts: neither field
+        JSONObject old = fileJson();
+        assertFalse(old.has("titleFont"));
+        assertFalse(old.has("panelFonts"));
+        ThemeFile theme = ThemeFile.fromJson(old.toString());
+        assertNull(theme.getTitleFont());
+        assertEquals(Collections.emptyMap(), theme.getPanelFonts());
+        assertEquals("Outfit", theme.getFont());
+
+        // written in the new form on its next save: an empty set of panel fonts, and no title font at all
+        JSONObject written = new JSONObject(theme.toJson());
+        assertFalse(written.toString(), written.has("titleFont"));
+        assertTrue(written.toString(), written.has("panelFonts"));
+        assertEquals(0, written.getJSONObject("panelFonts").length());
+        ThemeFile again = ThemeFile.fromJson(theme.toJson());
+        assertNull(again.getTitleFont());
+        assertEquals(Collections.emptyMap(), again.getPanelFonts());
+        assertEquals(theme.toJson(), again.toJson());
+
+        // a browser from before the fonts sends neither either
+        ThemeFile fromClient = ThemeFile.valuesFromClient(clientJson());
+        assertNull(fromClient.getTitleFont());
+        assertEquals(Collections.emptyMap(), fromClient.getPanelFonts());
+    }
+
+    @Test
+    public void roundTripKeepsFonts()
+    {
+        ThemeFile file = ThemeFile.fromJson(fileJson().toString());
+        file.setFont("Bebas Neue");
+        file.setTitleFont("Pacifico");
+        Map<String, String> panels = new LinkedHashMap<>();
+        panels.put("queue", "Space Mono");
+        panels.put("lyrics", "Playfair Display");
+        panels.put("history", "Bebas Neue"); // the main font, kept as its own
+        file.setPanelFonts(panels);
+
+        String text = file.toJson();
+        JSONObject written = new JSONObject(text);
+        assertEquals("Pacifico", written.getString("titleFont"));
+        assertEquals("Bebas Neue", written.getString("font"));
+        assertTrue(written.toString(), written.getJSONObject("panelFonts")
+                .similar(panelFonts("queue", "Space Mono", "lyrics", "Playfair Display", "history", "Bebas Neue")));
+
+        ThemeFile back = ThemeFile.fromJson(text);
+        assertEquals("Bebas Neue", back.getFont());
+        assertEquals("Pacifico", back.getTitleFont());
+        assertEquals(Arrays.asList("lyrics", "history", "queue"), keysOf(back.getPanelFonts()));
+        assertEquals("Playfair Display", back.getPanelFonts().get("lyrics"));
+        assertEquals("Bebas Neue", back.getPanelFonts().get("history"));
+        assertEquals("Space Mono", back.getPanelFonts().get("queue"));
+        assertTrue(written.similar(new JSONObject(back.toJson())));
+
+        // changing the starting theme leaves the fonts alone (the creator decides about them)
+        back.setBase("sumi");
+        assertEquals("Pacifico", back.getTitleFont());
+        assertEquals(3, back.getPanelFonts().size());
+        // a title font taken away is no longer written
+        back.setTitleFont(null);
+        assertFalse(new JSONObject(back.toJson()).has("titleFont"));
+        back.setPanelFonts(null);
+        assertEquals(0, new JSONObject(back.toJson()).getJSONObject("panelFonts").length());
+
+        // the browser's values carry them too
+        ThemeFile values = ThemeFile.valuesFromClient(clientJson().put("titleFont", "Cinzel").put("panelFonts", panelFonts("queue", "Rubik")));
+        assertEquals("Cinzel", values.getTitleFont());
+        assertEquals(Collections.singletonMap("queue", "Rubik"), values.getPanelFonts());
     }
 
     @Test

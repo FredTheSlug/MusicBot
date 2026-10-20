@@ -369,7 +369,7 @@ public class ThemeRoutes
         ThemeFile.Person owner = theme.getOwner();
         ThemeFile.Background background = theme.getBackground();
         ThemeFile.Mini mini = theme.getMini();
-        return new JSONObject()
+        JSONObject json = new JSONObject()
                 .put("id", theme.getId())
                 .put("name", theme.getName())
                 .put("owner", new JSONObject().put("id", owner.getId()).put("name", owner.getName()))
@@ -383,6 +383,7 @@ public class ThemeRoutes
                 .put("colors", new JSONObject(theme.getColors()))
                 .put("radiusScale", theme.getRadiusScale())
                 .put("font", theme.getFont())
+                .put("panelFonts", new JSONObject(theme.getPanelFonts()))
                 .put("background", background == null ? JSONObject.NULL : new JSONObject()
                         .put("url", PICTURES + background.getImage())
                         .put("dim", background.getDim())
@@ -393,6 +394,10 @@ public class ThemeRoutes
                         // without a picture there is none to show, whatever was saved
                         .put("useImage", mini.isUseImage() && background != null)
                         .put("dim", mini.getDim()));
+        // the title font is left out when the theme has none: the starting theme's own
+        if(theme.getTitleFont() != null)
+            json.put("titleFont", theme.getTitleFont());
+        return json;
     }
 
     private static boolean isCreator(ThemeFile.Person owner, String viewerId)

@@ -428,6 +428,8 @@ public class ThemeStore
         to.setColors(from.getColors());
         to.setRadiusScale(from.getRadiusScale());
         to.setFont(from.getFont());
+        to.setTitleFont(from.getTitleFont());
+        to.setPanelFonts(from.getPanelFonts());
         to.setMini(from.getMini());
     }
 

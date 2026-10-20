@@ -34,6 +34,7 @@ import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 import java.util.NoSuchElementException;
@@ -383,6 +384,32 @@ public class ThemeStoreTest
         assertFalse(made.getMini().isUseImage());
         assertNull(made.getBackground());
         assertEquals(made.toJson(), store.get(made.getId(), ALICE.getId()).get().toJson());
+    }
+
+    @Test
+    public void theTitleFontAndThePanelFontsAreStoredAndEdited()
+    {
+        ThemeFile made = store.create(ThemeFile.valuesFromClient(json("Fonty", "public").put("titleFont", "Pacifico")
+                .put("panelFonts", new JSONObject().put("queue", "Space Mono").put("lyrics", "Outfit"))), ALICE, null);
+        assertEquals("Pacifico", made.getTitleFont());
+        assertEquals(Arrays.asList("lyrics", "queue"), Arrays.asList(made.getPanelFonts().keySet().toArray()));
+        ThemeFile read = store.get(made.getId(), ALICE.getId()).get();
+        assertEquals("Pacifico", read.getTitleFont());
+        assertEquals("Space Mono", read.getPanelFonts().get("queue"));
+        assertEquals("Outfit", read.getPanelFonts().get("lyrics"));
+        assertEquals(made.toJson(), read.toJson());
+
+        // an edit replaces them with what was sent: another title font, one panel, then none of either
+        ThemeFile edited = store.update(made.getId(), ALICE.getId(), 1, ThemeFile.valuesFromClient(json("Fonty", "public")
+                .put("titleFont", "Cinzel").put("panelFonts", new JSONObject().put("history", "Rubik"))), null, false);
+        assertEquals("Cinzel", edited.getTitleFont());
+        assertEquals(Collections.singletonMap("history", "Rubik"), edited.getPanelFonts());
+        ThemeFile bare = store.update(made.getId(), ALICE.getId(), 2, ThemeFile.valuesFromClient(json("Fonty", "public")), null, false);
+        assertNull(bare.getTitleFont());
+        assertEquals(Collections.emptyMap(), bare.getPanelFonts());
+        ThemeFile reread = store.get(made.getId(), ALICE.getId()).get();
+        assertNull(reread.getTitleFont());
+        assertEquals(Collections.emptyMap(), reread.getPanelFonts());
     }
 
     private static JSONObject miniColors()
