@@ -71,7 +71,7 @@ test('everyFontHasAStackLikeTheBuiltInsUse', () => {
   for (const font of javaList('FONTS')) {
     const stack = ThemeApply.fontStack(font);
     assert.ok(stack.startsWith("'" + font + "', "), stack);
-    assert.match(stack, /(sans-serif|serif|monospace)$/);
+    assert.match(stack, /(sans-serif|serif|monospace|cursive)$/);
   }
 });
 

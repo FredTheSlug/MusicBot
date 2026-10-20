@@ -51,9 +51,11 @@ public class ThemeFile
     /** The built-in themes a custom theme can be based on. */
     public static final List<String> BASES = list("nebula", "aurora", "ember", "crimson", "dawn", "dawn-dark", "steel",
             "verdant", "grove", "grapevine", "sumi", "rasta", "cipher", "signal", "victory", "neon", "revival");
-    /** The fonts the panel loads. */
+    /** The fonts a theme may use, in the creator's order: the bot serves their files (web/fonts/, scripts/fonts.js). */
     public static final List<String> FONTS = list("Inter", "DM Sans", "Outfit", "Syne", "Fraunces", "IBM Plex Mono",
-            "Noto Sans JP", "Shippori Mincho");
+            "Noto Sans JP", "Shippori Mincho", "Poppins", "Montserrat", "Space Grotesk", "Manrope", "Rubik", "Bebas Neue",
+            "Bungee", "Righteous", "Orbitron", "Permanent Marker", "Pacifico", "Playfair Display", "Cinzel", "Press Start 2P",
+            "Space Mono");
     /**
      * The 16 color slots every theme has, in the order of the file. The last, {@code decoExtra} (the extra decoration
      * color, {@code #rrggbb} only), came later: a theme read without it gets its starting theme's own ({@link ThemePieces}).

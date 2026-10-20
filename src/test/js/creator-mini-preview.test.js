@@ -459,11 +459,10 @@ test('thePreviewIsTheAppsOwnCard', () => {
   const app = cardShape(APP);
   assert.ok(app.length > 40, 'the whole card: ' + app.length);
   assert.deepEqual(cardShape(PREVIEW), app, "the preview's card must be the app's (desktop/ui/mini-player/index.html): copy it over");
-  // in the app's frame, with the app's fonts
+  // in the app's frame, with the fonts the bot serves (fonts.test.js keeps them every theme's)
   assert.match(PREVIEW, /<div class="shell" id="shell">\s*<main class="mini"/);
-  const fonts = (html) => [...html.matchAll(/<link rel="(?:preconnect|stylesheet)" href="(https:[^"]+)">/g)].map((m) => m[0]);
-  assert.equal(fonts(APP).length, 2);
-  assert.deepEqual(fonts(PREVIEW), fonts(APP));
+  assert.ok(PREVIEW.includes('<link rel="stylesheet" href="/web/fonts/fonts.css">'), 'the bot\'s fonts');
+  assert.doesNotMatch(PREVIEW, /<link[^>]*href="https?:/, 'nothing from elsewhere');
   // a sample song: the same words as the creator always showed, part way through, shuffle on
   assert.match(PREVIEW, /<div class="title" id="title"[^>]*>Song title<\/div>/);
   assert.match(PREVIEW, /<div class="meta" id="meta"[^>]*>Artist name<\/div>/);

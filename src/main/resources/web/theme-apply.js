@@ -19,17 +19,45 @@
     var BUILT_IN = Object.freeze(['nebula', 'aurora', 'ember', 'crimson', 'dawn', 'dawn-dark', 'steel', 'verdant',
         'grove', 'grapevine', 'sumi', 'rasta', 'cipher', 'signal', 'victory', 'neon', 'revival']);
 
-    /* The fonts a theme may use, each with the fallbacks the built-in themes give the same font. */
+    /* The fonts a theme may use, in the creator's order (the server's ThemeFile.FONTS), each with fallbacks: the first
+       eight with those the built-in themes give the same font, the others with their kind's (sans, serif, mono or
+       hand-written). The bot serves their files (web/fonts/fonts.css, written by scripts/fonts.js), the latin subsets
+       only, so the two Japanese fonts also name the computer's own Japanese fonts, for Japanese text. */
+    var SANS = ", 'Inter', -apple-system, BlinkMacSystemFont, sans-serif";
+    var SERIF = ", Georgia, 'Times New Roman', serif";
+    var MONO = ", ui-monospace, 'Cascadia Code', 'Consolas', monospace";
     var FONT_STACKS = Object.freeze({
         'Inter': "'Inter', -apple-system, BlinkMacSystemFont, sans-serif",
-        'DM Sans': "'DM Sans', 'Inter', -apple-system, BlinkMacSystemFont, sans-serif",
-        'Outfit': "'Outfit', 'Inter', -apple-system, BlinkMacSystemFont, sans-serif",
+        'DM Sans': "'DM Sans'" + SANS,
+        'Outfit': "'Outfit'" + SANS,
         'Syne': "'Syne', 'Outfit', 'Inter', -apple-system, BlinkMacSystemFont, sans-serif",
-        'Fraunces': "'Fraunces', Georgia, 'Times New Roman', serif",
-        'IBM Plex Mono': "'IBM Plex Mono', ui-monospace, 'Cascadia Code', 'Consolas', monospace",
-        'Noto Sans JP': "'Noto Sans JP', 'Inter', -apple-system, BlinkMacSystemFont, sans-serif",
-        'Shippori Mincho': "'Shippori Mincho', 'Noto Serif JP', 'Yu Mincho', Georgia, serif"
+        'Fraunces': "'Fraunces'" + SERIF,
+        'IBM Plex Mono': "'IBM Plex Mono'" + MONO,
+        'Noto Sans JP': "'Noto Sans JP', 'Inter', -apple-system, BlinkMacSystemFont, 'Yu Gothic', 'Hiragino Sans', sans-serif",
+        'Shippori Mincho': "'Shippori Mincho', 'Noto Serif JP', 'Yu Mincho', 'Hiragino Mincho ProN', Georgia, serif",
+        'Poppins': "'Poppins'" + SANS,
+        'Montserrat': "'Montserrat'" + SANS,
+        'Space Grotesk': "'Space Grotesk'" + SANS,
+        'Manrope': "'Manrope'" + SANS,
+        'Rubik': "'Rubik'" + SANS,
+        'Bebas Neue': "'Bebas Neue'" + SANS,
+        'Bungee': "'Bungee'" + SANS,
+        'Righteous': "'Righteous'" + SANS,
+        'Orbitron': "'Orbitron'" + SANS,
+        'Permanent Marker': "'Permanent Marker', cursive",
+        'Pacifico': "'Pacifico', cursive",
+        'Playfair Display': "'Playfair Display'" + SERIF,
+        'Cinzel': "'Cinzel'" + SERIF,
+        'Press Start 2P': "'Press Start 2P'" + MONO,
+        'Space Mono': "'Space Mono'" + MONO
     });
+
+    /* Each font's folder under web/fonts/: its name lower-cased, spaces turned into "-" ('Press Start 2P' is
+       'press-start-2p'). */
+    var FONT_IDS = Object.freeze(Object.keys(FONT_STACKS).reduce(function (ids, font) {
+        ids[font] = font.toLowerCase().replace(/ /g, '-');
+        return ids;
+    }, {}));
 
     /* Every custom property of the stylesheet that holds a corner radius (a test keeps this list complete). */
     var RADIUS_VARS = Object.freeze(['--card-radius', '--col-radius', '--col-resize-radius', '--logo-icon-radius',
@@ -296,6 +324,7 @@
     return {
         BUILT_IN: BUILT_IN,
         FONT_STACKS: FONT_STACKS,
+        FONT_IDS: FONT_IDS,
         RADIUS_VARS: RADIUS_VARS,
         PIECE_ID: PIECE_ID,
         UNTITLED: UNTITLED,

@@ -32,6 +32,11 @@ import static org.junit.Assert.*;
 public class ThemeFileTest
 {
     private static final String IMAGE = "0123456789abcdef0123456789abcdef.webp";
+    /** The fonts a theme may use, in the creator's order (the panel's ThemeApply.FONT_STACKS). */
+    private static final List<String> TWENTY_THREE_FONTS = Arrays.asList("Inter", "DM Sans", "Outfit", "Syne", "Fraunces",
+            "IBM Plex Mono", "Noto Sans JP", "Shippori Mincho", "Poppins", "Montserrat", "Space Grotesk", "Manrope", "Rubik",
+            "Bebas Neue", "Bungee", "Righteous", "Orbitron", "Permanent Marker", "Pacifico", "Playfair Display", "Cinzel",
+            "Press Start 2P", "Space Mono");
 
     private static String repeat(String piece, int count)
     {
@@ -307,8 +312,7 @@ public class ThemeFileTest
     {
         assertEquals(Arrays.asList("nebula", "aurora", "ember", "crimson", "dawn", "dawn-dark", "steel", "verdant", "grove",
                 "grapevine", "sumi", "rasta", "cipher", "signal", "victory", "neon", "revival"), ThemeFile.BASES);
-        assertEquals(Arrays.asList("Inter", "DM Sans", "Outfit", "Syne", "Fraunces", "IBM Plex Mono", "Noto Sans JP",
-                "Shippori Mincho"), ThemeFile.FONTS);
+        assertEquals(TWENTY_THREE_FONTS, ThemeFile.FONTS);
         assertEquals(Arrays.asList("bgPrimary", "bgSecondary", "bgCard", "bgElevated", "bgHover", "accent", "accentLight",
                 "accent2", "textPrimary", "textSecondary", "textTertiary", "border", "borderLight", "success", "glass",
                 "decoExtra"), ThemeFile.COLOR_SLOTS);
@@ -433,6 +437,22 @@ public class ThemeFileTest
             assertAccepted(json -> json.put("base", base), theme -> assertEquals(base, theme.getBase()));
         for(String font : ThemeFile.FONTS)
             assertAccepted(json -> json.put("font", font), theme -> assertEquals(font, theme.getFont()));
+    }
+
+    @Test
+    public void everyListedFontIsAccepted()
+    {
+        for(String font : TWENTY_THREE_FONTS)
+        {
+            assertAccepted(json -> json.put("font", font), theme -> assertEquals(font, theme.getFont()));
+            ThemeFile file = ThemeFile.fromJson(fileJson().toString());
+            file.setFont(font);
+            ThemeFile back = ThemeFile.fromJson(file.toJson());
+            assertEquals(font, back.getFont());
+            assertEquals(font, new JSONObject(back.toJson()).getString("font"));
+        }
+        assertRejected(json -> json.put("font", "Comic Sans"));
+        assertThrows(IllegalArgumentException.class, () -> new ThemeFile().setFont("Comic Sans"));
     }
 
     @Test
