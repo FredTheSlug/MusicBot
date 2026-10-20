@@ -67,7 +67,9 @@ The 8 fonts stay and 15 join them, 23 in all, in this order (the creator's picke
   object whose keys are the 7 pane ids and whose values are among the 23 (anything else is refused with a 400, like
   other bad values). A panel given the same font as the main font keeps it as its own (all its text in it, the
   starting theme's touches included); only "Main font" in the picker means "follow". Themes saved before this have neither
-  field and look as they do today; they are written in the new form on their next save. The API sends both fields.
+  field and look as they do today; they are written in the new form on their next save. The API always sends
+  `panelFonts` (`{}` when no panel has a font of its own) and leaves `titleFont` out when it is absent ("Starting
+  theme's own"); clients read a missing `titleFont` as absent.
 - **Mini-player version**: uses the main font (`font`), as today.
 
 ## 5. Creator
