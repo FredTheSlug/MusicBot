@@ -50,7 +50,7 @@
   /**
    * The 23 fonts a theme may use, in the creator's order, with the fallbacks the panel gives each (ThemeApply.FONT_STACKS;
    * a test keeps them equal). Their files are the bot's, copied into the app (../fonts/fonts.css); the two Japanese fonts
-   * come as latin subsets only, so their stacks also name the computer's own Japanese fonts.
+   * come without their Japanese subsets, so their stacks also name the computer's own Japanese fonts.
    */
   var SANS = ", 'Inter', -apple-system, BlinkMacSystemFont, sans-serif";
   var SERIF = ", Georgia, 'Times New Roman', serif";

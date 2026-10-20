@@ -29,12 +29,16 @@ const APACHE = ['Permanent Marker'];
 
 const LINK = '<link rel="stylesheet" href="/web/fonts/fonts.css">';
 
-/* The computer's own Japanese fonts a stack naming a Japanese font must also name: the bot serves only the latin
+/* The computer's own Japanese fonts a stack naming a Japanese font must also name: the bot serves no Japanese
    subsets, so kana and kanji come from these (else from whatever the browser picks, maybe a Chinese-style face). */
 const SYSTEM_JAPANESE = {
   'Noto Sans JP': "'Yu Gothic', 'Hiragino Sans'",
   'Shippori Mincho': "'Yu Mincho', 'Hiragino Mincho ProN'"
 };
+
+/* The subsets scripts/fonts.js keeps where Google has them for a font (latin always): song titles in Vietnamese,
+   Cyrillic or Greek render in the theme's font. */
+const SUBSETS = ['latin', 'latin-ext', 'vietnamese', 'cyrillic', 'cyrillic-ext', 'greek', 'greek-ext'];
 
 function javaList(name) {
   const m = new RegExp('List<String> ' + name + ' = list\\(([^;]*)\\);').exec(THEME_FILE);
@@ -112,6 +116,39 @@ test('fontsCssUsesRelativeUrlsOnly', () => {
   assert.equal(faces.length, (css.match(/@font-face/g) || []).length, 'every @font-face rule parsed');
   for (const body of faces) assert.match(body, /font-display:\s*swap;/, body);
   assert.doesNotMatch(css, /https?:|\/\/|@import/);
+});
+
+/* Whether a rule's unicode-range takes in the code point. */
+function covers(body, codePoint) {
+  const range = /unicode-range:\s*([^;]+);/.exec(body);
+  assert.ok(range, 'a rule without a unicode-range: ' + body);
+  return range[1].split(',').some((item) => {
+    const [from, to] = item.trim().replace(/^U\+/, '').split('-').map((hex) => parseInt(hex, 16));
+    return codePoint >= from && codePoint <= (to === undefined ? from : to);
+  });
+}
+
+test('songTitlesInOtherScriptsUseTheFont', () => {
+  // every rule is one of the kept subsets, and its file is named for it
+  const rules = [...fontsCss().matchAll(/\/\* ([^,*]+), ([a-z-]+) \*\/\s*@font-face\s*\{([^}]*)\}/g)];
+  assert.equal(rules.length, fontFaces().length, 'every @font-face rule says its font and subset');
+  for (const [, name, subset, body] of rules) {
+    assert.ok(FONTS.includes(name), name);
+    assert.ok(SUBSETS.includes(subset), name + ': ' + subset);
+    for (const [, url] of body.matchAll(/url\(([^)]*)\)/g)) {
+      assert.ok(url.startsWith(fontId(name) + '/' + fontId(name) + '-' + subset + '-'), name + ': ' + url);
+    }
+  }
+  // Inter, the default font, has all seven: a Vietnamese, Russian or Greek title is written in it, letter by letter
+  const inter = rules.filter(([, name]) => name === 'Inter');
+  assert.deepEqual(inter.map(([, , subset]) => subset).sort(), SUBSETS.slice().sort());
+  for (const letter of ['\u1EA1', '\u1EEA', '\u0111', '\u0416', '\u0451', '\u03BB', '\u03A9', '\u1F00']) {
+    assert.ok(inter.some(([, , , body]) => covers(body, letter.codePointAt(0))), "Inter doesn't cover " + letter);
+  }
+  // no Japanese: kana and kanji come from the computer (SYSTEM_JAPANESE)
+  for (const letter of ['\u3042', '\u30AB', '\u6F22']) {
+    assert.ok(!rules.some(([, , , body]) => covers(body, letter.codePointAt(0))), 'a rule covers ' + letter);
+  }
 });
 
 test('everyStackEndsInAGenericFamily', () => {

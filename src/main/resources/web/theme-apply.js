@@ -21,8 +21,9 @@
 
     /* The fonts a theme may use, in the creator's order (the server's ThemeFile.FONTS), each with fallbacks: the first
        eight with those the built-in themes give the same font, the others with their kind's (sans, serif, mono or
-       hand-written). The bot serves their files (web/fonts/fonts.css, written by scripts/fonts.js), the latin subsets
-       only, so the two Japanese fonts also name the computer's own Japanese fonts, for Japanese text. */
+       hand-written). The bot serves their files (web/fonts/fonts.css, written by scripts/fonts.js), the Latin,
+       Vietnamese, Cyrillic and Greek subsets but no Japanese ones, so the two Japanese fonts also name the computer's own
+       Japanese fonts, for Japanese text. */
     var SANS = ", 'Inter', -apple-system, BlinkMacSystemFont, sans-serif";
     var SERIF = ", Georgia, 'Times New Roman', serif";
     var MONO = ", ui-monospace, 'Cascadia Code', 'Consolas', monospace";

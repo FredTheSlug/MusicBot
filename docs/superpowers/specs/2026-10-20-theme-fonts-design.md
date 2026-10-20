@@ -40,12 +40,15 @@ The 8 fonts stay and 15 join them, 23 in all, in this order (the creator's picke
 ## 3. Font files
 
 - A script (`scripts/fonts.js`, run by hand, not at build) downloads each font once from Google Fonts' open-source
-  releases as `woff2`, the `latin` and `latin-ext` subsets, in the weights the panel uses (400, 500, 600, 700, plus
-  300 and 800 where a theme uses them today; one file per subset when the font is variable; its single weight for
-  single-weight fonts such as Bebas Neue, Bungee, Righteous, Pacifico, Permanent Marker, Press Start 2P). It writes
-  `src/main/resources/web/fonts/<font-id>/…woff2`, each font's licence (`OFL.txt`) next to its files, and one
-  stylesheet `src/main/resources/web/fonts/fonts.css` of `@font-face` rules (`font-display: swap`, the subsets'
-  `unicode-range`). The files are committed; a deploy carries them in the jar (about 4-7 MB).
+  releases as `woff2`, the `latin`, `latin-ext`, `vietnamese`, `cyrillic`, `cyrillic-ext`, `greek` and `greek-ext`
+  subsets wherever Google offers them for a font (every font has `latin`; a font without one of the others simply
+  doesn't get it; no Japanese subsets, see §2's system Japanese fonts), in the weights the panel uses (400, 500, 600,
+  700, plus 300 and 800 where a theme uses them today; one file per subset when the font is variable; its single
+  weight for single-weight fonts such as Bebas Neue, Bungee, Righteous, Pacifico, Permanent Marker, Press Start 2P).
+  It writes `src/main/resources/web/fonts/<font-id>/…woff2`, each font's licence (`OFL.txt`) next to its files, and
+  one stylesheet `src/main/resources/web/fonts/fonts.css` of `@font-face` rules (`font-display: swap`, the subsets'
+  `unicode-range`, so a browser fetches a Vietnamese, Cyrillic or Greek file only when such text is on screen). The
+  files are committed; a deploy carries them in the jar (about 2 MB).
 - The panel, the creator's mini preview and the mini-player load `fonts.css` instead of Google: no
   `fonts.googleapis.com` / `fonts.gstatic.com` reference remains anywhere. Browsers fetch a font file only when text on
   screen uses it; the creator's pickers show each font name in its own face, which fetches them once.
