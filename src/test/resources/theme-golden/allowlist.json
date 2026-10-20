@@ -573,6 +573,16 @@
       }
     },
     "mini": {
+      "sumi": {
+        "html[data-theme=\"sumi\"]|--font-family": {
+          "why": "ruling T1-fix-1, in the mini-player (Task 5): the app loads the bot's fonts now (ui/fonts/, copied from web/fonts/ by desktop/scripts/copy-fonts.js), only the latin and latin-ext subsets of Noto Sans JP and Shippori Mincho, where Google served their Japanese slices too, so kana and kanji would fall to whatever face the webview picks (with lang=\"en\", maybe a Chinese-style one); the computer's own Japanese fonts ('Yu Gothic', 'Hiragino Sans') come just before the generic family, as in the panel's Sumi and the custom themes' stacks (spec section 2). Latin text looks as before (fonts.test.js japaneseStacksNameTheComputersJapaneseFonts)",
+          "is": "'Noto Sans JP', 'Inter', -apple-system, BlinkMacSystemFont, 'Yu Gothic', 'Hiragino Sans', sans-serif"
+        },
+        "html[data-theme=\"sumi\"]|--title-font": {
+          "why": "ruling T1-fix-1, in the mini-player (Task 5): the app loads the bot's fonts now (ui/fonts/, copied from web/fonts/ by desktop/scripts/copy-fonts.js), only the latin and latin-ext subsets of Noto Sans JP and Shippori Mincho, where Google served their Japanese slices too, so kana and kanji would fall to whatever face the webview picks (with lang=\"en\", maybe a Chinese-style one); the computer's own Japanese fonts ('Yu Mincho', 'Hiragino Mincho ProN') come just before the generic family, as in the panel's Sumi titles and the custom themes' stacks (spec section 2). Latin text looks as before (fonts.test.js japaneseStacksNameTheComputersJapaneseFonts)",
+          "is": "'Shippori Mincho', 'Noto Sans JP', 'Yu Mincho', 'Hiragino Mincho ProN', serif"
+        }
+      },
       "revival": {
         "html[data-theme=\"revival\"] .mini::before|background": {
           "why": "Revival's sunrise glow left the rays' layer: the rays and the glow were two pictures of one background, and a declaration sits under one piece; the glow is on .mini::after now (the sunrise piece), the rays stay here unchanged",

@@ -47,16 +47,38 @@
     'textPrimary', 'textSecondary', 'textTertiary', 'border', 'borderLight', 'success', 'decoExtra'];
   var DECO_EXTRA = 'decoExtra';
 
-  /** The fonts a theme may use, with the fallbacks the panel gives each (ThemeApply.FONT_STACKS; a test keeps them equal). */
+  /**
+   * The 23 fonts a theme may use, in the creator's order, with the fallbacks the panel gives each (ThemeApply.FONT_STACKS;
+   * a test keeps them equal). Their files are the bot's, copied into the app (../fonts/fonts.css); the two Japanese fonts
+   * come as latin subsets only, so their stacks also name the computer's own Japanese fonts.
+   */
+  var SANS = ", 'Inter', -apple-system, BlinkMacSystemFont, sans-serif";
+  var SERIF = ", Georgia, 'Times New Roman', serif";
+  var MONO = ", ui-monospace, 'Cascadia Code', 'Consolas', monospace";
   var FONT_STACKS = Object.freeze({
     'Inter': "'Inter', -apple-system, BlinkMacSystemFont, sans-serif",
-    'DM Sans': "'DM Sans', 'Inter', -apple-system, BlinkMacSystemFont, sans-serif",
-    'Outfit': "'Outfit', 'Inter', -apple-system, BlinkMacSystemFont, sans-serif",
+    'DM Sans': "'DM Sans'" + SANS,
+    'Outfit': "'Outfit'" + SANS,
     'Syne': "'Syne', 'Outfit', 'Inter', -apple-system, BlinkMacSystemFont, sans-serif",
-    'Fraunces': "'Fraunces', Georgia, 'Times New Roman', serif",
-    'IBM Plex Mono': "'IBM Plex Mono', ui-monospace, 'Cascadia Code', 'Consolas', monospace",
-    'Noto Sans JP': "'Noto Sans JP', 'Inter', -apple-system, BlinkMacSystemFont, sans-serif",
-    'Shippori Mincho': "'Shippori Mincho', 'Noto Serif JP', 'Yu Mincho', Georgia, serif"
+    'Fraunces': "'Fraunces'" + SERIF,
+    'IBM Plex Mono': "'IBM Plex Mono'" + MONO,
+    'Noto Sans JP': "'Noto Sans JP', 'Inter', -apple-system, BlinkMacSystemFont, 'Yu Gothic', 'Hiragino Sans', sans-serif",
+    'Shippori Mincho': "'Shippori Mincho', 'Noto Serif JP', 'Yu Mincho', 'Hiragino Mincho ProN', Georgia, serif",
+    'Poppins': "'Poppins'" + SANS,
+    'Montserrat': "'Montserrat'" + SANS,
+    'Space Grotesk': "'Space Grotesk'" + SANS,
+    'Manrope': "'Manrope'" + SANS,
+    'Rubik': "'Rubik'" + SANS,
+    'Bebas Neue': "'Bebas Neue'" + SANS,
+    'Bungee': "'Bungee'" + SANS,
+    'Righteous': "'Righteous'" + SANS,
+    'Orbitron': "'Orbitron'" + SANS,
+    'Permanent Marker': "'Permanent Marker', cursive",
+    'Pacifico': "'Pacifico', cursive",
+    'Playfair Display': "'Playfair Display'" + SERIF,
+    'Cinzel': "'Cinzel'" + SERIF,
+    'Press Start 2P': "'Press Start 2P'" + MONO,
+    'Space Mono': "'Space Mono'" + MONO
   });
 
   var COLOR = /^#(?:[0-9a-f]{6}|[0-9a-f]{8})$/i;

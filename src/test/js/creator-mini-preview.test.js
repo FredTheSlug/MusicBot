@@ -459,10 +459,24 @@ test('thePreviewIsTheAppsOwnCard', () => {
   const app = cardShape(APP);
   assert.ok(app.length > 40, 'the whole card: ' + app.length);
   assert.deepEqual(cardShape(PREVIEW), app, "the preview's card must be the app's (desktop/ui/mini-player/index.html): copy it over");
-  // in the app's frame, with the fonts the bot serves (fonts.test.js keeps them every theme's)
+  // in the app's frame, with the app's fonts: the bot's fonts.css, which the bot serves at /web/fonts/ and the app's
+  // build copies into its ui/fonts/ (desktop/scripts/copy-fonts.js), so both load the same 23 families
   assert.match(PREVIEW, /<div class="shell" id="shell">\s*<main class="mini"/);
-  assert.ok(PREVIEW.includes('<link rel="stylesheet" href="/web/fonts/fonts.css">'), 'the bot\'s fonts');
-  assert.doesNotMatch(PREVIEW, /<link[^>]*href="https?:/, 'nothing from elsewhere');
+  const fontLinks = (html) => [...html.matchAll(/<link rel="stylesheet" href="([^"]*fonts\.css)">/g)].map((m) => m[1]);
+  assert.deepEqual(fontLinks(PREVIEW), ['/web/fonts/fonts.css'], "the preview's fonts");
+  assert.deepEqual(fontLinks(APP), ['../fonts/fonts.css'], "the app's fonts");
+  for (const html of [PREVIEW, APP]) {
+    assert.doesNotMatch(html, /<link[^>]*href="https?:/, 'nothing from elsewhere');
+    const sheets = [...html.matchAll(/<link rel="stylesheet" href="([^"]+)">/g)].map((m) => m[1]);
+    assert.ok(sheets.indexOf(fontLinks(html)[0]) === 0, 'the fonts before the skins: ' + sheets.join(' '));
+  }
+  const copy = require('../../../desktop/scripts/copy-fonts.js');
+  assert.equal(copy.SOURCE, path.join(WEB, 'fonts'), 'the app copies the bot\'s fonts/');
+  assert.equal(path.resolve(MINI_PLAYER, '../fonts'), copy.TARGET, '... to where its mini-player links them');
+  const families = [...new Set([...read(path.join(WEB, 'fonts', 'fonts.css')).matchAll(/font-family: '([^']+)';/g)]
+    .map((m) => m[1]))];
+  assert.deepEqual(families.slice().sort(), Object.keys(ThemeApply.FONT_STACKS).sort(), 'the 23 families');
+  assert.equal(families.length, 23);
   // a sample song: the same words as the creator always showed, part way through, shuffle on
   assert.match(PREVIEW, /<div class="title" id="title"[^>]*>Song title<\/div>/);
   assert.match(PREVIEW, /<div class="meta" id="meta"[^>]*>Artist name<\/div>/);

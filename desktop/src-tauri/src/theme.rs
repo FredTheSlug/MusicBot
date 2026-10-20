@@ -22,9 +22,13 @@ pub const THEME_VARS: [&str; 16] = [
     "--border-light", "--success", "--font-family",
 ];
 
-/// The fonts a theme may use. Inter is the one the mini-player falls back to.
-pub const FONTS: [&str; 8] =
-    ["Inter", "DM Sans", "Outfit", "Syne", "Fraunces", "IBM Plex Mono", "Noto Sans JP", "Shippori Mincho"];
+/// The 23 fonts a theme may use, in the creator's order (the bot's ThemeFile.FONTS; their files are the bot's, copied
+/// into ui/fonts/ by scripts/copy-fonts.js). Inter is the one the mini-player falls back to.
+pub const FONTS: [&str; 23] = [
+    "Inter", "DM Sans", "Outfit", "Syne", "Fraunces", "IBM Plex Mono", "Noto Sans JP", "Shippori Mincho", "Poppins",
+    "Montserrat", "Space Grotesk", "Manrope", "Rubik", "Bebas Neue", "Bungee", "Righteous", "Orbitron",
+    "Permanent Marker", "Pacifico", "Playfair Display", "Cinzel", "Press Start 2P", "Space Mono",
+];
 
 /// The colors a mini-player version needs: a theme's colors without `glass` and the extra decoration color.
 pub const MINI_SLOTS: [&str; 14] = [
@@ -463,7 +467,7 @@ mod tests {
         assert_eq!(THEME_IDS[0], "nebula");
         assert_eq!(THEME_IDS[16], "revival");
         assert_eq!(THEME_VARS.len(), 16);
-        assert_eq!(FONTS.len(), 8);
+        assert_eq!(FONTS.len(), 23);
         assert_eq!(FONTS[0], "Inter");
         assert_eq!(MINI_SLOTS.len(), 14);
         assert!(!MINI_SLOTS.contains(&"glass"));
@@ -677,18 +681,34 @@ mod tests {
         assert_eq!((dim(json!("55")), dim(json!(null)), dim(json!(true))), (0, 0, 0), "not a number: no darkening");
     }
 
+    /// The fonts a custom theme may have, in the creator's order (the server's ThemeFile.FONTS).
+    const THE_23_FONTS: [&str; 23] = [
+        "Inter", "DM Sans", "Outfit", "Syne", "Fraunces", "IBM Plex Mono", "Noto Sans JP", "Shippori Mincho", "Poppins",
+        "Montserrat", "Space Grotesk", "Manrope", "Rubik", "Bebas Neue", "Bungee", "Righteous", "Orbitron",
+        "Permanent Marker", "Pacifico", "Playfair Display", "Cinzel", "Press Start 2P", "Space Mono",
+    ];
+
     #[test]
-    fn custom_minis_know_only_the_eight_fonts_and_the_17_bases() {
-        for font in FONTS {
+    fn custom_minis_know_the_23_fonts() {
+        assert_eq!(FONTS[..], THE_23_FONTS[..]);
+        for font in THE_23_FONTS {
             let mut t = api_theme("aaaaaaaaaaaa", "F", false);
             t["font"] = json!(font);
             assert_eq!(custom_minis(&list(vec![t]))[0].font, font);
         }
-        for odd in [json!("Comic Sans"), json!("inter"), json!(null), json!(5), json!("Inter; color: red")] {
+        // a font this app doesn't know (a newer bot's, or a name written another way) is still Inter
+        for odd in [
+            json!("Comic Sans"), json!("inter"), json!("bebas neue"), json!("Bebas Neue "), json!("Bebas-Neue"), json!(null),
+            json!(5), json!("Inter; color: red"),
+        ] {
             let mut t = api_theme("aaaaaaaaaaaa", "F", false);
             t["font"] = odd;
             assert_eq!(custom_minis(&list(vec![t]))[0].font, "Inter");
         }
+    }
+
+    #[test]
+    fn custom_minis_know_only_the_17_bases() {
         for base in THEME_IDS {
             let mut t = api_theme("aaaaaaaaaaaa", "B", false);
             t["base"] = json!(base);

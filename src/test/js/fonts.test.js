@@ -14,6 +14,11 @@ const WEB = path.join(__dirname, '../../main/resources/web');
 const FONTS_DIR = path.join(WEB, 'fonts');
 const THEME_FILE = fs.readFileSync(
   path.join(__dirname, '../../main/java/com/jagrosh/jmusicbot/theme/ThemeFile.java'), 'utf8');
+/* The desktop app: its mini-player (desktop/ui/), its Rust side and the script that copies the bot's fonts into it. */
+const DESKTOP = path.join(__dirname, '../../../desktop');
+const DESKTOP_UI = path.join(DESKTOP, 'ui');
+const MINI_PLAYER = path.join(DESKTOP_UI, 'mini-player');
+const COPY_FONTS = path.join(DESKTOP, 'scripts', 'copy-fonts.js');
 
 /* The 23, in the order of the creator's pickers. */
 const FONTS = ['Inter', 'DM Sans', 'Outfit', 'Syne', 'Fraunces', 'IBM Plex Mono', 'Noto Sans JP', 'Shippori Mincho',
@@ -121,12 +126,16 @@ test('everyStackEndsInAGenericFamily', () => {
 });
 
 test('japaneseStacksNameTheComputersJapaneseFonts', () => {
-  // the built-in themes' own stacks (Sumi's text and titles) and the custom themes' stacks
-  const index = fs.readFileSync(path.join(WEB, 'index.html'), 'utf8');
-  const builtIn = [...index.matchAll(/(?:--font-family|font-family)\s*:\s*([^;{}]+);/g)].map((m) => m[1].trim());
-  const stacks = builtIn.concat(Object.values(ThemeApply.FONT_STACKS))
-    .filter((stack) => Object.keys(SYSTEM_JAPANESE).some((font) => stack.includes("'" + font + "'")));
-  assert.ok(stacks.length >= 4, 'stacks naming a Japanese font: ' + stacks.length);
+  // the built-in themes' own stacks (Sumi's text and titles), in the panel and in the mini-player's skins, and the
+  // custom themes' stacks
+  const japanese = (stack) => Object.keys(SYSTEM_JAPANESE).some((font) => stack.includes("'" + font + "'"));
+  const stacksIn = (css) => [...css.matchAll(/(?:--font-family|--title-font|--meta-font|font-family)\s*:\s*([^;{}]+);/g)]
+    .map((m) => m[1].trim()).filter(japanese);
+  const builtIn = stacksIn(fs.readFileSync(path.join(WEB, 'index.html'), 'utf8'));
+  const mini = stacksIn(fs.readFileSync(path.join(MINI_PLAYER, 'themes.css'), 'utf8'));
+  assert.ok(mini.length >= 2, "the mini-player's Sumi stacks (text and title): " + mini.length);
+  const stacks = builtIn.concat(mini, Object.values(ThemeApply.FONT_STACKS).filter(japanese));
+  assert.ok(stacks.length >= 6, 'stacks naming a Japanese font: ' + stacks.length);
   for (const stack of stacks) {
     // the stack's Japanese face is the first of the two it names
     const named = Object.keys(SYSTEM_JAPANESE).filter((font) => stack.includes("'" + font + "'"))
@@ -201,4 +210,121 @@ test('noGoogleFontsLeft', () => {
   assert.ok(index.indexOf(LINK) < index.indexOf('<style>'), "index.html links the fonts before its <style>");
   const preview = fs.readFileSync(path.join(WEB, 'mini-preview.html'), 'utf8');
   assert.ok(preview.includes(LINK), 'mini-preview.html links ' + LINK);
+});
+
+// ---- The desktop app's mini-player: the same 23 fonts, from the bot's own files (desktop 0.8.0) ----
+
+test('theDesktopKnowsTheSameFonts', () => {
+  const rust = fs.readFileSync(path.join(DESKTOP, 'src-tauri', 'src', 'theme.rs'), 'utf8');
+  const m = /pub const FONTS: \[&str; (\d+)\] =\s*\[([^\]]*)\];/.exec(rust);
+  assert.ok(m, 'theme.rs FONTS not found');
+  assert.deepEqual(m[2].match(/"[^"]*"/g).map((s) => s.slice(1, -1)), FONTS);
+  assert.equal(Number(m[1]), FONTS.length);
+  // the mini-player's stacks (view.test.js keeps them the panel's)
+  const MiniView = require('../../../desktop/ui/mini-player/view.js');
+  assert.deepEqual(Object.keys(MiniView.FONT_STACKS), FONTS);
+  // "Match panel theme" hands the panel's --font-family to the app, which keeps a value only when it passes theme.rs's
+  // valid_value: every one of the 23 stacks does
+  const punctuation = /const VALUE_PUNCTUATION: &str = "((?:[^"\\]|\\.)*)";/.exec(rust)[1].replace(/\\(.)/g, '$1');
+  const max = Number(/const MAX_VALUE_CHARS: usize = (\d+);/.exec(rust)[1]);
+  assert.ok(punctuation.includes("'") && punctuation.includes(',') && max >= 100, punctuation + ' ' + max);
+  for (const name of FONTS) {
+    const stack = ThemeApply.FONT_STACKS[name];
+    assert.ok([...stack].length <= max, name + ': ' + stack.length + ' characters');
+    for (const c of stack) assert.ok(/[A-Za-z0-9]/.test(c) || punctuation.includes(c), name + ': ' + c);
+    assert.doesNotMatch(stack.toLowerCase(), /url\(/);
+  }
+});
+
+test('noGoogleFontsInTheApp', () => {
+  const conf = path.join(DESKTOP, 'src-tauri', 'tauri.conf.json');
+  const app = path.join(MINI_PLAYER, 'index.html');
+  const checked = filesUnder(DESKTOP_UI).filter((file) => /\.(html|css|js|json)$/.test(file)).concat([conf]);
+  for (const name of ['index.html', 'mini.css', 'themes.css', 'view.js', 'mini.js']) {
+    assert.ok(checked.includes(path.join(MINI_PLAYER, name)), name + ' was checked');
+  }
+  for (const file of checked) {
+    const google = /fonts\.googleapis\.com|fonts\.gstatic\.com/.exec(fs.readFileSync(file, 'utf8'));
+    assert.equal(google, null, path.relative(DESKTOP, file) + ' names ' + (google && google[0]));
+  }
+  // the mini-player loads the copy of the bot's fonts.css (desktop/ui/fonts/, written by desktop/scripts/copy-fonts.js),
+  // before its own stylesheets, and nothing from elsewhere
+  const html = fs.readFileSync(app, 'utf8');
+  const link = '<link rel="stylesheet" href="../fonts/fonts.css">';
+  assert.ok(html.includes(link), 'the mini-player links ' + link);
+  assert.ok(html.indexOf(link) < html.indexOf('<link rel="stylesheet" href="mini.css">'), 'before mini.css');
+  assert.doesNotMatch(html, /<link[^>]*href="https?:/);
+  assert.equal(path.resolve(MINI_PLAYER, '../fonts'), require(COPY_FONTS).TARGET, 'where copy-fonts.js writes');
+});
+
+/* Each file under dir as "relative/path sha256", sorted: the tree's names and contents. */
+function tree(dir) {
+  const crypto = require('node:crypto');
+  return filesUnder(dir).map((file) => path.relative(dir, file).split(path.sep).join('/') + ' '
+    + crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex')).sort();
+}
+
+test('theDesktopCopiesTheBotsFonts', (t) => {
+  // desktop/scripts/copy-fonts.js run as in a checkout (desktop/scripts/ and src/main/resources/web/fonts/ under one
+  // root) but in a scratch one, so the real desktop/ui/fonts/ is left alone
+  const { spawnSync } = require('node:child_process');
+  const os = require('node:os');
+  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'copy-fonts-')));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const source = path.join(root, 'src', 'main', 'resources', 'web', 'fonts');
+  const desktop = path.join(root, 'desktop');
+  const target = path.join(desktop, 'ui', 'fonts');
+  const script = path.join(desktop, 'scripts', 'copy-fonts.js');
+  fs.mkdirSync(path.dirname(script), { recursive: true });
+  fs.copyFileSync(COPY_FONTS, script);
+  fs.cpSync(FONTS_DIR, source, { recursive: true });
+  // the app's other files, which the copy never touches, and an old copy with a font since dropped
+  const neighbours = {
+    'ui/mini-player/index.html': '<!doctype html>', 'ui/fonts.css': 'a file named like the folder',
+    'ui/fonts-old/OFL.txt': 'not the copy', 'scripts/keep.js': '// kept'
+  };
+  for (const [rel, text] of Object.entries(neighbours)) {
+    fs.mkdirSync(path.dirname(path.join(desktop, rel)), { recursive: true });
+    fs.writeFileSync(path.join(desktop, rel), text);
+  }
+  fs.mkdirSync(path.join(target, 'old-font'), { recursive: true });
+  fs.writeFileSync(path.join(target, 'old-font', 'old-font-latin.woff2'), 'wOF2');
+  fs.writeFileSync(path.join(target, 'fonts.css'), '/* an old one */');
+  const neighboursKept = (when) => {
+    for (const [rel, text] of Object.entries(neighbours)) {
+      assert.equal(fs.readFileSync(path.join(desktop, rel), 'utf8'), text, rel + ' ' + when);
+    }
+  };
+
+  const want = tree(FONTS_DIR);
+  assert.ok(want.length > 23 * 2, 'the bot\'s fonts: ' + want.length + ' files');
+  const run = (cwd) => spawnSync(process.execPath, [script], { cwd: cwd, encoding: 'utf8' });
+  // twice, from the root and from desktop/ (npm run dev/build and tauri's beforeBuildCommand): the same files each time
+  for (const cwd of [desktop, root, desktop]) {
+    const done = run(cwd);
+    assert.equal(done.status, 0, done.stderr);
+    assert.deepEqual(tree(target), want, "ui/fonts/ is the bot's fonts/, whole and nothing else (run in " + cwd + ')');
+    neighboursKept('after a run in ' + cwd);
+  }
+  // the licences went with the files
+  assert.match(fs.readFileSync(path.join(target, 'inter', 'OFL.txt'), 'utf8'), /SIL Open Font License/);
+  assert.match(fs.readFileSync(path.join(target, 'permanent-marker', 'LICENSE.txt'), 'utf8'), /Apache License/);
+
+  // without the bot's fonts (a checkout of desktop/ alone) it says so and keeps the copy it has
+  fs.rmSync(source, { recursive: true });
+  const missing = run(desktop);
+  assert.notEqual(missing.status, 0);
+  assert.match(missing.stderr, /fonts\.css/);
+  assert.deepEqual(tree(target), want);
+
+  // it writes desktop/ui/fonts/ and nowhere else
+  const copy = require(script);
+  assert.equal(copy.TARGET, target);
+  assert.equal(copy.SOURCE, source);
+  for (const elsewhere of [path.join(desktop, 'ui'), desktop, root, path.join(target, 'inter'), target + '-old',
+    path.join(desktop, 'ui', 'mini-player'), path.join(target, '..', '..', 'ui', 'fonts', '..')]) {
+    assert.throws(() => copy.copyFonts(FONTS_DIR, elsewhere), /only/, elsewhere);
+  }
+  assert.deepEqual(tree(target), want);
+  neighboursKept('after the refusals');
 });

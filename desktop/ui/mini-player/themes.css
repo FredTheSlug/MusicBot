@@ -342,10 +342,10 @@ html[data-theme="sumi"] {
   --border: rgba(242, 235, 227, 0.055);
   --border-light: rgba(201, 162, 39, 0.12);
   --success: #6d9f7b;
-  --font-family: 'Noto Sans JP', 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-family: 'Noto Sans JP', 'Inter', -apple-system, BlinkMacSystemFont, 'Yu Gothic', 'Hiragino Sans', sans-serif;
   --radius: 4px;
   --ctrl-radius: 4px;
-  --title-font: 'Shippori Mincho', 'Noto Sans JP', serif;
+  --title-font: 'Shippori Mincho', 'Noto Sans JP', 'Yu Mincho', 'Hiragino Mincho ProN', serif;
   --deco-extra: #e85d52;
 }
 /* Sumi: ink wash, a brush stroke under the title and a red seal. */

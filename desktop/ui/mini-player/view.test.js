@@ -395,10 +395,41 @@ test('customVars gives the mini-player exactly what the panel\'s creator preview
     }
     assert.equal(vars['--on-accent'], ThemePalette.onAccent(accent));
   }
+});
+
+test('fontStacksMatchThePanel', () => {
+  // the 23 fonts, in the creator's order, each with the fallbacks the panel gives it (ThemeApply.FONT_STACKS)
+  assert.deepEqual(FONT_STACKS, ThemeApply.FONT_STACKS);
+  assert.deepEqual(Object.keys(FONT_STACKS), Object.keys(ThemeApply.FONT_STACKS), 'in the same order');
+  assert.equal(Object.keys(FONT_STACKS).length, 23);
   for (const font of Object.keys(ThemeApply.FONT_STACKS)) {
     assert.equal(fontStack(font), ThemeApply.FONT_STACKS[font], font);
   }
-  assert.deepEqual(Object.keys(FONT_STACKS), Object.keys(ThemeApply.FONT_STACKS), 'the same eight fonts');
+});
+
+test('aNewFontReachesTheMini', () => {
+  // a custom version with one of the 15 fonts the 0.7.0 app didn't know wears it (and not Inter)
+  const bebas = "'Bebas Neue', 'Inter', -apple-system, BlinkMacSystemFont, sans-serif";
+  assert.equal(customVars(custom({ font: 'Bebas Neue' }))['--font-family'], bebas);
+  assert.equal(ThemeApply.FONT_STACKS['Bebas Neue'], bebas);
+  for (const font of Object.keys(ThemeApply.FONT_STACKS)) {
+    assert.equal(customVars(custom({ font }))['--font-family'], ThemeApply.FONT_STACKS[font], font);
+  }
+});
+
+test('theCspLetsInTheAppsOwnFontsOnly', () => {
+  // the fonts are the app's own files now (ui/fonts/, copied from the bot's): an explicit font-src overrides
+  // default-src, so it must name 'self', and nothing may still point at Google Fonts
+  const conf = fs.readFileSync(path.join(__dirname, '..', '..', 'src-tauri', 'tauri.conf.json'), 'utf8');
+  const csp = JSON.parse(conf).app.security.csp;
+  const directives = Object.fromEntries(csp.split(';').map((d) => d.trim()).filter(Boolean).map((d) => {
+    const [name, ...sources] = d.split(/\s+/);
+    return [name, sources];
+  }));
+  assert.deepEqual(directives['default-src'], ["'self'"]);
+  assert.deepEqual(directives['font-src'], ["'self'"], 'font-src: ' + directives['font-src']);
+  assert.deepEqual(directives['style-src'], ["'self'", "'unsafe-inline'"], 'style-src: ' + directives['style-src']);
+  assert.doesNotMatch(conf, /google|gstatic/i);
 });
 
 test('an unknown font is Inter', () => {
