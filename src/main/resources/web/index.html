@@ -6250,6 +6250,73 @@
         .tc-font[aria-pressed="true"] { border-color: var(--tc-accent); background: var(--tc-bg3); }
         .tc-font-sample { display: block; font-size: 1.15rem; line-height: 1.2; }
         .tc-font-name { display: block; margin-top: 2px; color: var(--tc-text2); font-size: 0.72rem; font-family: 'Inter', -apple-system, 'Segoe UI', sans-serif; }
+        /*
+         * The Fonts group: Title, Main font and Panels. A font picker is a button that shows the choice in its font and
+         * opens its list just under it, in the window (tcFontPicker); each choice is written in its own font.
+         */
+        .tc-fonts-part { margin-top: 14px; }
+        .tc-fonts-part-title { font-size: 0.85rem; font-weight: 700; }
+        .tc-picker {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 10px;
+            width: 100%;
+            min-width: 0;
+            margin-top: 6px;
+            padding: 9px 12px;
+            border: 1px solid var(--tc-line2);
+            border-radius: 10px;
+            background: var(--tc-bg);
+            color: var(--tc-text);
+            text-align: left;
+            cursor: pointer;
+        }
+        .tc-picker:hover,
+        .tc-picker[aria-expanded="true"] { border-color: var(--tc-accent); }
+        .tc-picker-face { min-width: 0; font-size: 1rem; line-height: 1.25; overflow-wrap: anywhere; }
+        .tc-picker::after {
+            content: '';
+            flex-shrink: 0;
+            width: 7px;
+            height: 7px;
+            border-right: 2px solid var(--tc-text2);
+            border-bottom: 2px solid var(--tc-text2);
+            transform: translateY(-2px) rotate(45deg);
+        }
+        .tc-picker[aria-expanded="true"]::after { transform: translateY(2px) rotate(-135deg); }
+        .tc-btn[aria-expanded="true"] { border-color: var(--tc-accent); }
+        .tc-picker-list {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 6px;
+            margin-top: 6px;
+            padding: 8px;
+            border: 1px solid var(--tc-accent);
+            border-radius: 10px;
+            background: var(--tc-bg);
+        }
+        .tc-root .tc-picker-choice {
+            min-width: 0;
+            padding: 8px 10px;
+            border: 1px solid var(--tc-line2);
+            border-radius: 8px;
+            background: var(--tc-bg2);
+            color: var(--tc-text);
+            font-size: 0.95rem;
+            line-height: 1.25;
+            text-align: left;
+            overflow-wrap: anywhere;
+            cursor: pointer;
+        }
+        .tc-root .tc-picker-choice.tc-plain { grid-column: 1 / -1; font-weight: 600; }
+        .tc-picker-choice:hover { border-color: var(--tc-accent); }
+        .tc-picker-choice[aria-pressed="true"] { border-color: var(--tc-accent); background: var(--tc-bg3); box-shadow: inset 0 0 0 1px var(--tc-accent); }
+        .tc-panel-fonts { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 6px 12px; margin-top: 8px; }
+        .tc-panel-fonts .tc-picker,
+        .tc-panel-fonts .tc-picker-list { margin-top: 0; }
+        .tc-panel-fonts .tc-picker-list { grid-column: 1 / -1; }
+        .tc-panel-name { font-size: 0.82rem; font-weight: 600; }
         .tc-switch {
             display: flex;
             align-items: center;
@@ -7147,6 +7214,8 @@
         // page side: the window, the step screens, the preview, the picture and the request. Every label and name goes
         // in with textContent; colors only come from ThemeCreator/ThemePalette or <input type=color>.
         var themeCreator = null;             // the open creator (see openThemeCreator), or null
+        var tcFontPickerOpen = null;         // the font picker whose list is open (tcFontPicker): one at a time
+        var tcFontPickerSeq = 0;             // numbers the font lists, for the ids that tie a button to its list
         var TC_PICTURE_TYPES = 'image/jpeg,image/png,image/webp,image/gif';
         var TC_PICTURE_SAMPLE_SIDE = 48;     // a picture is drawn this small to measure how bright it is
         var TC_LET_GO_AFTER_MS = 3000;       // a replaced picture's local link is let go of once the page has switched over
@@ -7376,6 +7445,7 @@
             var TC = window.ThemeCreator;
             tcCloseConfirm(s);
             s.step = TC.clampStep(index);
+            tcFontPickerOpen = null; // its list goes with the step
             s.body.textContent = '';
             s.heading = plEl('h3', 'tc-step-title', TC.STEPS[s.step].title);
             s.heading.tabIndex = -1;
@@ -7902,6 +7972,10 @@
             details.appendChild(inner);
             s.body.appendChild(details);
             if (s.flag) details.open = true;
+            // a font list left open goes with the section (Escape then cancels again, as it should)
+            details.addEventListener('toggle', function () {
+                if (!details.open && tcFontPickerOpen) tcFontPickerOpen.close(false);
+            });
 
             var colorsGroup = tcGroup('Colors', 'Changing the colors on the Colors step starts these over.' + (TC.hasDecorations(s.state.base)
                 ? ' An extra decoration color you set here stays, unless you use the colors of a theme.' : ''));
@@ -7929,19 +8003,8 @@
             cornersGroup.appendChild(corners.el);
             inner.appendChild(cornersGroup);
 
-            var fontGroup = tcGroup('Font', 'Shown on a line of sample text.');
-            var fontGrid = plEl('div', 'tc-fonts');
-            var fonts = TC.FONTS.map(function (font) {
-                var b = tcChoice('tc-font', function () { tcCommit(s, TC.setFont(s.state, font)); });
-                var sample = plEl('span', 'tc-font-sample', 'The quick brown fox');
-                sample.style.setProperty('font-family', themeKit.fontStack(font));
-                b.appendChild(sample);
-                b.appendChild(plEl('span', 'tc-font-name', font));
-                fontGrid.appendChild(b);
-                return { font: font, el: b };
-            });
-            fontGroup.appendChild(fontGrid);
-            inner.appendChild(fontGroup);
+            var fonts = tcFonts(s);
+            inner.appendChild(fonts.el);
 
             var pieces = tcPieces(s);
             inner.appendChild(pieces.el);
@@ -7955,9 +8018,162 @@
                 });
                 corners.input.value = String(st.radiusScale);
                 corners.out.textContent = st.radiusScale === 100 ? 'As designed' : st.radiusScale + '%';
-                fonts.forEach(function (f) { tcPress(f.el, f.font === st.font); });
+                fonts.update();
                 pieces.update();
             };
+        }
+
+        // The Fonts group: the title's font (or the starting theme's own), the main font (a card each, on a line of
+        // sample text) and a font for each panel (or the main font), with "Apply to all panels" and "All follow main
+        // font". The page behind follows every pick, as it does the colors.
+        function tcFonts(s) {
+            var TC = window.ThemeCreator;
+            var group = tcGroup('Fonts');
+            function part(title, hint) {
+                var el = plEl('div', 'tc-fonts-part');
+                el.appendChild(plEl('div', 'tc-fonts-part-title', title));
+                if (hint) el.appendChild(plEl('div', 'tc-hint', hint));
+                group.appendChild(el);
+                return el;
+            }
+
+            var titlePart = part('Title', 'The name at the top of the page.');
+            var title = tcFontPicker(s.state.titleFont, tcFontChoices("Starting theme's own"), function (font) {
+                tcCommit(s, TC.setTitleFont(s.state, font));
+            }, { name: 'Title font' });
+            titlePart.appendChild(title.button);
+            titlePart.appendChild(title.list);
+
+            var mainPart = part('Main font', 'Everything that has no font of its own.');
+            var grid = plEl('div', 'tc-fonts');
+            var cards = TC.FONTS.map(function (font) {
+                var b = tcChoice('tc-font', function () { tcCommit(s, TC.setFont(s.state, font)); });
+                var sample = plEl('span', 'tc-font-sample', 'The quick brown fox');
+                sample.style.setProperty('font-family', themeKit.fontStack(font));
+                b.appendChild(sample);
+                b.appendChild(plEl('span', 'tc-font-name', font));
+                grid.appendChild(b);
+                return { font: font, el: b };
+            });
+            mainPart.appendChild(grid);
+
+            var panelsPart = part('Panels', 'A panel with a font of its own shows all its text in it. "Main font" follows the main font.');
+            var rows = plEl('div', 'tc-panel-fonts');
+            var panels = themeKit.PANES.map(function (pane) {
+                var label = PANE_LABELS[pane] || pane;
+                var picker = tcFontPicker(null, tcFontChoices('Main font'), function (font) {
+                    tcCommit(s, TC.setPanelFont(s.state, pane, font));
+                }, { name: label + ' font' });
+                rows.appendChild(plEl('span', 'tc-panel-name', label));
+                rows.appendChild(picker.button);
+                rows.appendChild(picker.list);
+                return { pane: pane, picker: picker };
+            });
+            panelsPart.appendChild(rows);
+            var allRow = plEl('div', 'tc-row');
+            var applyAll = tcFontPicker(null, tcFontChoices(null), function (font) {
+                tcCommit(s, TC.applyFontToAllPanels(s.state, font));
+            }, { label: 'Apply to all panels', name: 'Font for all panels' });
+            // pressed, it is disabled (nothing more to clear), so the focus goes to the other one
+            var followAll = tcBtn('All follow main font', '', function () {
+                tcCommit(s, TC.allPanelsFollowMain(s.state));
+                applyAll.button.focus({ preventScroll: true });
+            });
+            allRow.appendChild(applyAll.button);
+            allRow.appendChild(followAll);
+            panelsPart.appendChild(allRow);
+            panelsPart.appendChild(applyAll.list);
+
+            return {
+                el: group,
+                update: function () {
+                    var st = s.state;
+                    title.update(st.titleFont);
+                    cards.forEach(function (c) { tcPress(c.el, c.font === st.font); });
+                    panels.forEach(function (p) { p.picker.update(st.panelFonts[p.pane] || null); });
+                    followAll.disabled = Object.keys(st.panelFonts).length === 0;
+                }
+            };
+        }
+
+        // A font picker's choices: `first` ("Starting theme's own", "Main font": the value null) when given, then every
+        // font in the creator's order.
+        function tcFontChoices(first) {
+            var fonts = window.ThemeCreator.FONTS.map(function (font) { return { value: font, label: font }; });
+            return first ? [{ value: null, label: first }].concat(fonts) : fonts;
+        }
+
+        // A font picker: {button, list, update(value), close(focusButton)}. The button shows the choice in its font and
+        // opens the list, which the caller puts in the window just under it (not a floating menu). Every choice is a
+        // button written in its own font (its stack through element.style; the null choice keeps the creator's own
+        // font), so Tab reaches each one. A pick shuts the list, gives the focus back to the button and hands the value
+        // to onPick (unless it is already the choice). Only one list is open at a time; Escape shuts it (tcOnKey).
+        // opts.name names the list (and the button, with the choice) for screen readers; with opts.label the button
+        // always says that ("Apply to all panels") and no choice shows as chosen.
+        function tcFontPicker(current, choices, onPick, opts) {
+            var o = opts || {};
+            var picker = { value: current };
+            var button = picker.button = plEl('button', o.label ? 'tc-btn' : 'tc-picker');
+            button.type = 'button';
+            var face = plEl('span', 'tc-picker-face', o.label || '');
+            button.appendChild(face);
+            var list = picker.list = plEl('div', 'tc-picker-list');
+            list.id = 'tcFontList' + (++tcFontPickerSeq);
+            list.setAttribute('role', 'group');
+            if (o.name) list.setAttribute('aria-label', o.name);
+            list.hidden = true;
+            button.setAttribute('aria-expanded', 'false');
+            button.setAttribute('aria-controls', list.id);
+            var items = choices.map(function (choice) {
+                var b = plEl('button', 'tc-picker-choice' + (choice.value === null ? ' tc-plain' : ''), choice.label);
+                b.type = 'button';
+                if (choice.value !== null) b.style.setProperty('font-family', themeKit.fontStack(choice.value));
+                b.addEventListener('click', function () {
+                    picker.close(true);
+                    if (o.label || choice.value !== picker.value) onPick(choice.value);
+                });
+                list.appendChild(b);
+                return { value: choice.value, label: choice.label, el: b };
+            });
+            function chosen() {
+                for (var i = 0; i < items.length; i++) {
+                    if (items[i].value === picker.value) return items[i];
+                }
+                return null;
+            }
+            picker.close = function (focusButton) {
+                if (tcFontPickerOpen !== picker) return;
+                tcFontPickerOpen = null;
+                list.hidden = true;
+                button.setAttribute('aria-expanded', 'false');
+                if (focusButton) button.focus({ preventScroll: true });
+            };
+            button.addEventListener('click', function () {
+                if (tcFontPickerOpen === picker) {
+                    picker.close(true);
+                    return;
+                }
+                if (tcFontPickerOpen) tcFontPickerOpen.close(false);
+                tcFontPickerOpen = picker;
+                list.hidden = false;
+                button.setAttribute('aria-expanded', 'true');
+                // the whole list in view where it fits, then the chosen one (focusing scrolls to it if it must)
+                list.scrollIntoView({ block: 'nearest' });
+                var at = (!o.label && chosen()) || items[0];
+                if (at) at.el.focus();
+            });
+            picker.update = function (value) {
+                picker.value = value;
+                if (o.label) return;
+                var item = chosen();
+                face.textContent = item ? item.label : '';
+                if (value !== null && item) face.style.setProperty('font-family', themeKit.fontStack(value));
+                else face.style.removeProperty('font-family');
+                if (o.name) button.setAttribute('aria-label', o.name + ': ' + face.textContent);
+                items.forEach(function (it) { tcPress(it.el, it === item); });
+            };
+            picker.update(current);
+            return picker;
         }
 
         // The starting theme's decoration pieces: a switch each (labels from theme-pieces.json, as text), and "All on" /
@@ -8442,8 +8658,8 @@
             });
         }
 
-        // Escape cancels, Tab stays inside the window. While the window is stepped aside it takes no key at all: the
-        // page is in use (a "Delete this theme?" bar closes on Escape) and the way back is the pill.
+        // Escape shuts an open font list, else cancels; Tab stays inside the window. While the window is stepped aside it
+        // takes no key at all: the page is in use (a "Delete this theme?" bar closes on Escape) and the way back is the pill.
         function tcOnKey(e) {
             var s = themeCreator;
             if (!s || s.aside) return;
@@ -8452,7 +8668,8 @@
             if (e.key === 'Escape') {
                 e.preventDefault();
                 e.stopPropagation();
-                if (s.confirmEl) tcCloseConfirm(s, true);
+                if (tcFontPickerOpen) tcFontPickerOpen.close(true);
+                else if (s.confirmEl) tcCloseConfirm(s, true);
                 else tcCancel(s);
             } else if (e.key === 'Tab' && !s.saving) {
                 var items = tcFocusable(s);
@@ -8475,6 +8692,7 @@
 
         function tcCancel(s) {
             if (s.saving) return;
+            if (tcFontPickerOpen) tcFontPickerOpen.close(false);
             if (!s.touched) {
                 tcClose(s, true);
                 return;
@@ -8509,6 +8727,7 @@
             document.removeEventListener('drop', tcKeepFilesOut, true);
             tcSetInert(s, false);
             themeCreator = null;
+            tcFontPickerOpen = null;
             if (s.root.parentNode) s.root.parentNode.removeChild(s.root);
             themeLocalPicture = null;
             if (restore) applyThemeChoice(themeChoice);

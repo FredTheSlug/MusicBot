@@ -315,9 +315,10 @@ test('clearingACustomThemeRemovesItsFonts', () => {
   assert.doesNotThrow(() => vm.runInContext('clearCustomTheme()', context));
 });
 
-test('theCreatorPreviewSetsDecoOff', () => {
-  // the creator's live preview goes through applyCustomTheme like a saved theme: its pieces reach <html data-deco-off>
-  const TC = require('../../main/resources/web/theme-creator.js');
+const TC = require('../../main/resources/web/theme-creator.js');
+
+/* The creator's live preview (tcPreviewNow, through applyCustomTheme) against a fake page. */
+function creatorPreviewPage() {
   const root = fakeHtml();
   const backdrops = [];
   const context = vm.createContext({
@@ -338,10 +339,25 @@ test('theCreatorPreviewSetsDecoOff', () => {
   ['setBaseThemeAttribute', 'setCustomProperty', 'clearCustomTheme', 'applyCustomTheme', 'tcPreviewNow'].forEach((name) => {
     vm.runInContext(panelFunction(name), context);
   });
-  const preview = (state) => {
-    context.s = { state: state, blobUrl: '', aside: '', previewTimer: 0 };
-    vm.runInContext('themeCreator = s; tcPreviewNow(s)', context);
+  return {
+    root: root,
+    backdrops: backdrops,
+    context: context,
+    preview: (state) => {
+      context.s = { state: state, blobUrl: '', aside: '', previewTimer: 0 };
+      vm.runInContext('themeCreator = s; tcPreviewNow(s)', context);
+    },
+    clear: () => vm.runInContext('clearCustomTheme()', context)
   };
+}
+
+test('theCreatorPreviewSetsDecoOff', () => {
+  // the creator's live preview goes through applyCustomTheme like a saved theme: its pieces reach <html data-deco-off>
+  const page = creatorPreviewPage();
+  const root = page.root;
+  const backdrops = page.backdrops;
+  const context = page.context;
+  const preview = page.preview;
   // Fred's case: Revival with Nebula's colors, the record on and the rays off
   const fred = TC.useColoursFrom(TC.setPiece(TC.startState('revival'), 'rays', false, PIECES), 'nebula');
   preview(fred);
@@ -362,6 +378,184 @@ test('theCreatorPreviewSetsDecoOff', () => {
   assert.equal(root.hasAttribute('data-deco-off'), false);
   preview(TC.allPieces(fred, false, PIECES));
   assert.equal(root.getAttribute('data-deco-off'), PIECES.revival.pieces.map((p) => p.id).join(' '));
+});
+
+test('theCreatorPreviewShowsPanelFonts', () => {
+  // the title and panel fonts picked in the creator reach the page behind it at once, as the colors do
+  const page = creatorPreviewPage();
+  const root = page.root;
+  const start = TC.startState('revival');
+  page.preview(TC.setPanelFont(start, 'queue', 'Space Mono'));
+  assert.equal(root.getAttribute('data-pane-fonts'), 'queue');
+  assert.equal(root.props['--pane-font-queue'], ThemeApply.FONT_STACKS['Space Mono']);
+  assert.equal(root.hasAttribute('data-title-font'), false, "the title keeps the starting theme's own");
+  assert.deepEqual(fontVars(root), ['--pane-font-queue']);
+  // Revival, the title in Bebas Neue, the queue in Space Mono, every other panel on the main font
+  const fred = TC.setTitleFont(TC.setPanelFont(start, 'queue', 'Space Mono'), 'Bebas Neue');
+  page.preview(fred);
+  assert.equal(root.getAttribute('data-theme'), 'revival');
+  assert.equal(root.getAttribute('data-title-font'), '');
+  assert.equal(root.props['--title-font'], ThemeApply.FONT_STACKS['Bebas Neue']);
+  assert.equal(root.getAttribute('data-pane-fonts'), 'queue');
+  assert.equal(root.props['--font-family'], ThemeApply.FONT_STACKS.Inter, 'the main font');
+  assert.equal(page.context.themeShown, 'nebula', 'the rest of the page keeps believing in the real theme');
+  // Apply to all panels: all seven, in the page order; All follow main font: none
+  page.preview(TC.applyFontToAllPanels(fred, 'Orbitron'));
+  assert.equal(root.getAttribute('data-pane-fonts'), ThemeApply.PANES.join(' '));
+  assert.equal(root.props['--pane-font-lyrics'], ThemeApply.FONT_STACKS.Orbitron);
+  page.preview(TC.allPanelsFollowMain(fred));
+  assert.equal(root.hasAttribute('data-pane-fonts'), false);
+  assert.deepEqual(fontVars(root), ['--title-font']);
+  // "Starting theme's own" again: no title font
+  page.preview(TC.setTitleFont(fred, null));
+  assert.equal(root.hasAttribute('data-title-font'), false);
+  assert.deepEqual(fontVars(root), ['--pane-font-queue']);
+  // leaving the creator puts the page's own theme back: nothing of the fonts is left
+  page.preview(fred);
+  page.clear();
+  assert.equal(root.hasAttribute('data-title-font'), false);
+  assert.equal(root.hasAttribute('data-pane-fonts'), false);
+  assert.deepEqual(fontVars(root), []);
+});
+
+/*
+ * Enough of the DOM for the creator's small builders (plEl, tcFontPicker): elements with attributes, children, click
+ * listeners and an inline style, and a document that knows which element has the focus.
+ */
+function fakeDocument() {
+  const doc = { activeElement: null, getElementById: () => null };
+  doc.createElement = (tag) => {
+    const attrs = {};
+    const styles = {};
+    const clicks = [];
+    const el = {
+      tagName: tag.toUpperCase(), className: '', textContent: '', hidden: false, disabled: false, type: '', id: '',
+      children: [],
+      styles: styles,
+      style: { setProperty: (n, v) => { styles[n] = String(v); }, removeProperty: (n) => { delete styles[n]; } },
+      appendChild: (child) => { el.children.push(child); return child; },
+      setAttribute: (n, v) => { attrs[n] = String(v); },
+      getAttribute: (n) => (Object.prototype.hasOwnProperty.call(attrs, n) ? attrs[n] : null),
+      removeAttribute: (n) => { delete attrs[n]; },
+      addEventListener: (type, fn) => { if (type === 'click') clicks.push(fn); },
+      click: () => clicks.forEach((fn) => fn({})),
+      focus: () => { doc.activeElement = el; },
+      scrollIntoView: () => {}
+    };
+    return el;
+  };
+  return doc;
+}
+
+test('theFontPickerListsEveryFontInItsOwnFaceOneListAtATime', () => {
+  const doc = fakeDocument();
+  const picks = [];
+  const cancelled = [];
+  const context = vm.createContext({
+    document: doc,
+    window: { ThemeCreator: TC },
+    themeKit: ThemeApply,
+    themeCreator: { aside: '', confirmEl: null },
+    tcFontPickerOpen: null,
+    tcFontPickerSeq: 0,
+    tcCancel: () => cancelled.push(true),
+    pick: (who, value) => picks.push([who, value])
+  });
+  ['plEl', 'tcPress', 'tcFontChoices', 'tcFontPicker', 'tcOnKey'].forEach((name) => {
+    vm.runInContext(panelFunction(name), context);
+  });
+  vm.runInContext([
+    'var title = tcFontPicker(null, tcFontChoices("Starting theme\'s own"), function (v) { pick("title", v); }, { name: "Title" });',
+    'var queue = tcFontPicker(null, tcFontChoices("Main font"), function (v) { pick("queue", v); }, { name: "Queue" });',
+    'var all = tcFontPicker(null, tcFontChoices(null), function (v) { pick("all", v); }, { label: "Apply to all panels" });'
+  ].join('\n'), context);
+  const title = context.title;
+  const queue = context.queue;
+  const all = context.all;
+  const face = (picker) => picker.button.children[0];
+  const escape = () => {
+    context.e = { key: 'Escape', preventDefault: () => {}, stopPropagation: () => {} };
+    vm.runInContext('tcOnKey(e)', context);
+  };
+
+  // shut, showing the choice: "Starting theme's own" in the creator's own font
+  assert.equal(title.button.tagName, 'BUTTON');
+  assert.equal(title.list.hidden, true);
+  assert.equal(title.button.getAttribute('aria-expanded'), 'false');
+  assert.equal(title.button.getAttribute('aria-controls'), title.list.id);
+  assert.equal(face(title).textContent, "Starting theme's own");
+  assert.equal('font-family' in face(title).styles, false);
+  // its list: the first choice, then the 23, each a button written in its own font (the first in the creator's)
+  const choices = title.list.children;
+  assert.deepEqual(choices.map((b) => b.textContent), ["Starting theme's own", ...TC.FONTS]);
+  for (const b of choices) {
+    assert.equal(b.tagName, 'BUTTON', b.textContent);
+    assert.equal(b.type, 'button', b.textContent);
+  }
+  assert.equal('font-family' in choices[0].styles, false, "the creator's own font");
+  TC.FONTS.forEach((font, i) => assert.equal(choices[i + 1].styles['font-family'], ThemeApply.FONT_STACKS[font], font));
+  assert.deepEqual(queue.list.children.map((b) => b.textContent), ['Main font', ...TC.FONTS]);
+  assert.deepEqual(all.list.children.map((b) => b.textContent), [...TC.FONTS]);
+
+  // open: the list shows, with the focus on the chosen one
+  title.button.click();
+  assert.equal(title.list.hidden, false);
+  assert.equal(title.button.getAttribute('aria-expanded'), 'true');
+  assert.equal(choices[0].getAttribute('aria-pressed'), 'true');
+  assert.equal(doc.activeElement, choices[0]);
+  // one list at a time: opening another shuts the first
+  queue.button.click();
+  assert.equal(title.list.hidden, true);
+  assert.equal(title.button.getAttribute('aria-expanded'), 'false');
+  assert.equal(queue.list.hidden, false);
+  assert.equal(context.tcFontPickerOpen, queue);
+  // Escape shuts it and gives the focus back to its button; the creator stays
+  escape();
+  assert.equal(queue.list.hidden, true);
+  assert.equal(queue.button.getAttribute('aria-expanded'), 'false');
+  assert.equal(doc.activeElement, queue.button);
+  assert.equal(context.tcFontPickerOpen, null);
+  assert.deepEqual(cancelled, []);
+  // with no list open, Escape is the creator's again
+  escape();
+  assert.deepEqual(cancelled, [true]);
+  // its button shuts it too
+  queue.button.click();
+  queue.button.click();
+  assert.equal(queue.list.hidden, true);
+
+  // a pick shuts the list, hands over the font and gives the focus back to the button
+  queue.button.click();
+  const spaceMono = queue.list.children[TC.FONTS.indexOf('Space Mono') + 1];
+  spaceMono.click();
+  assert.deepEqual(picks, [['queue', 'Space Mono']]);
+  assert.equal(queue.list.hidden, true);
+  assert.equal(doc.activeElement, queue.button);
+  // the button then shows it, in its font
+  queue.update('Space Mono');
+  assert.equal(face(queue).textContent, 'Space Mono');
+  assert.equal(face(queue).styles['font-family'], ThemeApply.FONT_STACKS['Space Mono']);
+  assert.equal(spaceMono.getAttribute('aria-pressed'), 'true');
+  assert.equal(queue.list.children[0].getAttribute('aria-pressed'), 'false');
+  queue.update(null);
+  assert.equal(face(queue).textContent, 'Main font');
+  assert.equal('font-family' in face(queue).styles, false);
+  // picking what is already chosen just shuts the list
+  title.button.click();
+  choices[0].click();
+  assert.equal(picks.length, 1);
+  assert.equal(title.list.hidden, true);
+
+  // Apply to all panels always says so, and every pick counts
+  assert.equal(face(all).textContent, 'Apply to all panels');
+  all.button.click();
+  assert.equal(doc.activeElement, all.list.children[0]);
+  all.list.children[0].click();
+  all.button.click();
+  all.list.children[0].click();
+  assert.deepEqual(picks.slice(1), [['all', 'Inter'], ['all', 'Inter']]);
+  assert.equal(face(all).textContent, 'Apply to all panels');
+  assert.equal(doc.activeElement, all.button);
 });
 
 test('withoutThePiecesListACustomThemeKeepsItsSavedPiecesOff', () => {

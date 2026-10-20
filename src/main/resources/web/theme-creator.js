@@ -28,6 +28,8 @@
     var MAX_PICTURE_BYTES = 8 * 1024 * 1024;
     var FITS = Object.freeze(['cover', 'contain', 'center']);
     var FONTS = Object.freeze(Object.keys(apply.FONT_STACKS));
+    /* The panel's 7 panes, in the page's order: each can have a font of its own. */
+    var PANES = apply.PANES;
     /* The darkening a picture starts with until its brightness is known (what suggestDim gives for "unknown"). */
     var DEFAULT_DIM = 40;
     /* The id the live preview wears: a well-formed theme id that no real theme has. */
@@ -333,13 +335,48 @@
         return palette.contrast(hex, '#ffffff') > palette.contrast(hex, '#000000') ? 'dark' : 'light';
     }
 
+    /* ---- fonts ---- */
+
+    function isFont(font) {
+        return typeof font === 'string' && FONTS.indexOf(font) >= 0;
+    }
+
+    function isPane(pane) {
+        return typeof pane === 'string' && PANES.indexOf(pane) >= 0;
+    }
+
+    /* A title font: one of the fonts, or null (the starting theme's own) for anything else. */
+    function titleFontOf(font) {
+        return isFont(font) ? font : null;
+    }
+
+    /*
+     * The panels with a font of their own, as a new object in PANES order (the server's comes in any order): known
+     * panels and fonts only, so an unknown one follows the main font.
+     */
+    function panelFontsOf(fonts) {
+        var out = {};
+        if (!fonts || typeof fonts !== 'object' || Array.isArray(fonts)) return out;
+        PANES.forEach(function (pane) {
+            if (Object.prototype.hasOwnProperty.call(fonts, pane) && isFont(fonts[pane])) out[pane] = fonts[pane];
+        });
+        return out;
+    }
+
     /* ---- the state ---- */
 
     /*
      * What the creator keeps:
      *   id, version, hiddenByOwner   the theme being edited (null/null/false for a new one)
      *   name, visibility             step 6
-     *   base, decorationsOff, colors{16}, radiusScale, font   the look; mainColor, pageColor, mode are step 2's picks
+     *   base, decorationsOff, colors{16}, radiusScale, font, titleFont, panelFonts   the look; mainColor, pageColor,
+     *                                mode are step 2's picks
+     *   font                         the main font: everything that has no font of its own
+     *   titleFont                    the title's font (.header .logo), or null for the starting theme's own
+     *   panelFonts                   {pane id: font} for the panels with a font of their own (all their text in it, the
+     *                                starting theme's font touches too, even when it is the main font); a panel not in it
+     *                                follows the main font. A new starting theme starts them over; "Use colors from"
+     *                                leaves them be
      *   decorationsOff               the ids of the starting theme's pieces that are switched off (theme-pieces.json). A
      *                                picture never changes it: the page switches the background pieces off while it shows
      *                                one (ThemeApply.decoOffFor)
@@ -357,6 +394,7 @@
         return {
             id: null, version: null, hiddenByOwner: false, name: '', visibility: 'public',
             base: 'nebula', decorationsOff: [], colors: null, decoExtraSetByHand: false, radiusScale: 100, font: 'Inter',
+            titleFont: null, panelFonts: {},
             mainColor: '', pageColor: '', mode: 'dark',
             picture: 'none', hadPicture: false, savedPictureUrl: '', dim: DEFAULT_DIM, blur: 0, fit: 'cover',
             mini: null
@@ -371,12 +409,16 @@
         var next = copyOf(state);
         next.decorationsOff = Array.isArray(state.decorationsOff) ? state.decorationsOff.slice() : [];
         next.colors = state.colors ? copyOf(state.colors) : null;
+        next.panelFonts = panelFontsOf(state.panelFonts);
         next.mini = copyMini(state.mini);
         return next;
     }
 
-    /* The fields that make up a look, from a base, its colors, font, the pieces that are off and corners. */
-    function lookFields(base, colors, font, decorationsOff, radiusScale) {
+    /*
+     * The fields that make up a look, from a base, its colors, font, the pieces that are off, corners, and the title's
+     * and the panels' fonts.
+     */
+    function lookFields(base, colors, font, decorationsOff, radiusScale, titleFont, panelFonts) {
         var id = isBase(base) ? base : 'nebula';
         var fixed = normalizeColors(colors, palette.SLOTS, fallbackColors(id));
         return {
@@ -384,7 +426,9 @@
             decorationsOff: decorationsOff.slice(),
             colors: fixed,
             decoExtraSetByHand: false,
-            font: FONTS.indexOf(font) >= 0 ? font : 'Inter',
+            font: isFont(font) ? font : 'Inter',
+            titleFont: titleFontOf(titleFont),
+            panelFonts: panelFontsOf(panelFonts),
             radiusScale: clampInt(radiusScale, 0, 200, 100),
             mainColor: rgbOf(fixed.accent),
             pageColor: rgbOf(fixed.bgPrimary),
@@ -392,10 +436,13 @@
         };
     }
 
-    /* A built-in theme's look: its colors (its own extra decoration color with them) and every piece on. */
+    /*
+     * A built-in theme's look: its colors (its own extra decoration color with them), every piece on, its own title
+     * font and every panel on the main font.
+     */
     function baseLook(id) {
         var base = isBase(id) ? id : 'nebula';
-        return lookFields(base, BASE_PALETTES[base].colors, BASE_PALETTES[base].font, [], 100);
+        return lookFields(base, BASE_PALETTES[base].colors, BASE_PALETTES[base].font, [], 100, null, {});
     }
 
     /*
@@ -415,7 +462,8 @@
      * Revival keeps Rasta's red without anybody choosing it).
      */
     function themeLook(theme, pieces) {
-        var look = lookFields(theme.base, theme.colors, theme.font, savedPiecesOff(theme, pieces), theme.radiusScale);
+        var look = lookFields(theme.base, theme.colors, theme.font, savedPiecesOff(theme, pieces), theme.radiusScale,
+            theme.titleFont, theme.panelFonts);
         var extra = look.colors.decoExtra;
         look.decoExtraSetByHand = extra !== rgbOf(look.colors.accentLight) && extra !== BASE_PALETTES[look.base].colors.decoExtra &&
             !Object.keys(BASE_PALETTES).some(function (id) { return colorsAreFrom(look, id); });
@@ -484,8 +532,9 @@
 
     /*
      * Picking another starting point replaces the look and keeps everything else (picture, name, mini-player version).
-     * Of the pieces that were off, the ones the new starting theme has stay off (as the server does); without the pieces
-     * list they all stay, and the server keeps the ones it has.
+     * The fonts are part of the look: a built-in theme brings its own title font and every panel on the main font, a
+     * community theme its own title and panel fonts. Of the pieces that were off, the ones the new starting theme has
+     * stay off (as the server does); without the pieces list they all stay, and the server keeps the ones it has.
      */
     function chooseBase(state, baseId, pieces) {
         var look = baseLook(baseId);
@@ -679,8 +728,40 @@
         return withFields(state, { radiusScale: clampInt(percent, 0, 200, 100) });
     }
 
+    /* The main font. The panels with a font of their own keep it. */
     function setFont(state, font) {
-        return FONTS.indexOf(font) >= 0 ? withFields(state, { font: font }) : state;
+        return isFont(font) ? withFields(state, { font: font }) : state;
+    }
+
+    /* The title's font, or null for the starting theme's own. Anything else changes nothing. */
+    function setTitleFont(state, font) {
+        return font === null || isFont(font) ? withFields(state, { titleFont: font }) : state;
+    }
+
+    /*
+     * A panel's own font, or null ("Main font"): the panel follows the main font again. Picking the main font itself
+     * gives the panel that font as its own (all its text in it, the starting theme's font touches too); only null
+     * follows. An unknown panel or font changes nothing.
+     */
+    function setPanelFont(state, pane, font) {
+        if (!isPane(pane) || (font !== null && !isFont(font))) return state;
+        var fonts = panelFontsOf(state.panelFonts);
+        if (font === null) delete fonts[pane];
+        else fonts[pane] = font;
+        return withFields(state, { panelFonts: panelFontsOf(fonts) });
+    }
+
+    /* "Apply to all panels": every panel gets this font as its own. */
+    function applyFontToAllPanels(state, font) {
+        if (!isFont(font)) return state;
+        var fonts = {};
+        PANES.forEach(function (pane) { fonts[pane] = font; });
+        return withFields(state, { panelFonts: fonts });
+    }
+
+    /* "All follow main font": no panel has a font of its own. */
+    function allPanelsFollowMain(state) {
+        return withFields(state, { panelFonts: {} });
     }
 
     /* ---- step 4: the decoration pieces ---- */
@@ -998,7 +1079,8 @@
     /*
      * The theme's values as the server takes them (spec 2: no id, owner, version or picture name): the pieces that are
      * off as the person set them (a picture doesn't change them: the page hides the background pieces while it shows
-     * one) and all 16 colors. A mini-player picture needs the picture.
+     * one) and all 16 colors. A mini-player picture needs the picture. The title font is left out when it is the
+     * starting theme's own (as the server leaves it out); panelFonts is always there, in PANES order, {} for none.
      */
     function buildValues(state) {
         var picture = hasPicture(state);
@@ -1009,8 +1091,11 @@
             decorationsOff: piecesOffOf(state),
             colors: normalizeColors(state.colors, palette.SLOTS, fallbackColors(state.base)),
             radiusScale: clampInt(state.radiusScale, 0, 200, 100),
-            font: FONTS.indexOf(state.font) >= 0 ? state.font : 'Inter'
+            font: isFont(state.font) ? state.font : 'Inter'
         };
+        var titleFont = titleFontOf(state.titleFont);
+        if (titleFont) values.titleFont = titleFont;
+        values.panelFonts = panelFontsOf(state.panelFonts);
         if (picture) {
             values.background = {
                 dim: clampInt(state.dim, 0, 90, DEFAULT_DIM),
@@ -1046,12 +1131,12 @@
      * The theme as the panel would get it from the server, for the live preview. `localUrl` is the blob: link of a
      * picture chosen here (ThemeApply takes that one link only from the creator, see ThemeApply.localPicture). The
      * page applies it like a saved theme: its pieces off, and the background pieces too while it shows the picture
-     * (ThemeApply.decoOffFor).
+     * (ThemeApply.decoOffFor), and its title and panel fonts (ThemeApply.fontSettings).
      */
     function previewTheme(state, localUrl) {
         var values = buildValues(state);
         var url = state.picture === 'new' ? localUrl : (state.picture === 'saved' ? state.savedPictureUrl : '');
-        return {
+        var theme = {
             id: PREVIEW_ID,
             name: values.name || PREVIEW_NAME,
             owner: { id: '', name: '' },
@@ -1064,9 +1149,12 @@
             colors: values.colors,
             radiusScale: values.radiusScale,
             font: values.font,
+            panelFonts: values.panelFonts,
             background: values.background && url ? { url: url, dim: values.background.dim, blur: values.background.blur, fit: values.background.fit } : null,
             mini: null
         };
+        if (values.titleFont) theme.titleFont = values.titleFont;
+        return theme;
     }
 
     /* ---- when saving does not work ---- */
@@ -1086,7 +1174,7 @@
         if (/must be a color|is missing|unknown color/i.test(text)) return STEP.TWEAK; // before "Background", which is also a color
         if (/picture|background|darken|blur|\bfit\b/i.test(text)) return STEP.PICTURE;
         if (/starting theme/i.test(text)) return STEP.START;
-        if (/corners|font|decorations/i.test(text)) return STEP.TWEAK;
+        if (/corners|font|panel|decorations/i.test(text)) return STEP.TWEAK;
         return STEP.SHARE;
     }
 
@@ -1120,6 +1208,7 @@
         DECORATED_BASES: DECORATED_BASES,
         hasDecorations: hasDecorations,
         FONTS: FONTS,
+        PANES: PANES,
         FITS: FITS,
         MAX_NAME: MAX_NAME,
         MAX_PICTURE_BYTES: MAX_PICTURE_BYTES,
@@ -1158,6 +1247,10 @@
         setDecoExtra: setDecoExtra,
         setCorners: setCorners,
         setFont: setFont,
+        setTitleFont: setTitleFont,
+        setPanelFont: setPanelFont,
+        applyFontToAllPanels: applyFontToAllPanels,
+        allPanelsFollowMain: allPanelsFollowMain,
         setPiece: setPiece,
         allPieces: allPieces,
         piecesView: piecesView,

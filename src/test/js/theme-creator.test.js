@@ -767,6 +767,171 @@ test('thereIsASetterForCornersAndFontThatKeepsThemInRange', () => {
   assert.equal('setEffects' in C, false);
 });
 
+// ---- the fonts: the title's, the main one and the panels'
+
+const PANES = [...ThemeApply.PANES];
+
+test('titleFontStartsAsTheStartingThemesOwn', () => {
+  for (const base of ThemeApply.BUILT_IN) {
+    const s = C.startState(base);
+    assert.equal(s.titleFont, null, base + ": the starting theme's own");
+    assert.deepEqual(s.panelFonts, {}, base + ': every panel follows the main font');
+  }
+  const s = C.startState('revival');
+  const t = C.setTitleFont(s, 'Bebas Neue');
+  assert.equal(t.titleFont, 'Bebas Neue');
+  assert.equal(t.font, s.font, 'the main font stays');
+  assert.deepEqual(t.panelFonts, {});
+  assert.equal(C.setTitleFont(t, null).titleFont, null, "back to the starting theme's own");
+  for (const font of C.FONTS) assert.equal(C.setTitleFont(s, font).titleFont, font, 'any of the 23: ' + font);
+  // a theme saved without one (or before there were title fonts) opens with the starting theme's own
+  assert.equal(C.fromTheme(savedTheme(), PIECES).titleFont, null);
+  assert.deepEqual(C.fromTheme(savedTheme(), PIECES).panelFonts, {});
+  assert.equal(C.fromTheme(savedTheme({ titleFont: null }), PIECES).titleFont, null);
+  assert.equal(C.fromTheme(savedTheme({ titleFont: 'Cinzel' }), PIECES).titleFont, 'Cinzel');
+});
+
+test('setPanelFontAndFollowMain', () => {
+  const s = C.startState('revival');
+  const q = C.setPanelFont(s, 'queue', 'Space Mono');
+  assert.deepEqual(q.panelFonts, { queue: 'Space Mono' });
+  assert.equal(q.font, s.font, 'the main font stays');
+  assert.equal(q.titleFont, null, 'the title too');
+  const two = C.setPanelFont(q, 'lyrics', 'Pacifico');
+  assert.deepEqual(two.panelFonts, { lyrics: 'Pacifico', queue: 'Space Mono' });
+  // "Main font": the panel follows it again, so it has no entry at all
+  const back = C.setPanelFont(two, 'queue', null);
+  assert.deepEqual(back.panelFonts, { lyrics: 'Pacifico' });
+  assert.equal('queue' in back.panelFonts, false);
+  assert.deepEqual(C.setPanelFont(s, 'queue', null).panelFonts, {}, 'one that follows already still does');
+  // the main font picked for a panel is a font of its own (all its text in it, the starting theme's touches too)
+  assert.deepEqual(C.setPanelFont(s, 'history', s.font).panelFonts, { history: s.font });
+  // a new main font leaves the panels' own alone
+  assert.deepEqual(C.setFont(two, 'Syne').panelFonts, two.panelFonts);
+  for (const pane of PANES) assert.deepEqual(C.setPanelFont(s, pane, 'Cinzel').panelFonts, { [pane]: 'Cinzel' }, pane);
+});
+
+test('applyFontToAllPanelsSetsEverySeven', () => {
+  const s = C.setTitleFont(C.setPanelFont(C.startState('nebula'), 'queue', 'Space Mono'), 'Bungee');
+  const all = C.applyFontToAllPanels(s, 'Press Start 2P');
+  assert.deepEqual(Object.keys(all.panelFonts), PANES, 'all seven, in the page order');
+  for (const pane of PANES) assert.equal(all.panelFonts[pane], 'Press Start 2P', pane);
+  assert.equal(all.font, s.font, 'the main font stays');
+  assert.equal(all.titleFont, 'Bungee', 'the title too');
+  // the main font itself works too: every panel then has it as its own
+  assert.deepEqual(Object.values(C.applyFontToAllPanels(s, s.font).panelFonts), PANES.map(() => s.font));
+});
+
+test('allPanelsFollowMainClears', () => {
+  const s = C.setTitleFont(C.applyFontToAllPanels(C.setFont(C.startState('victory'), 'Rubik'), 'Orbitron'), 'Bungee');
+  const cleared = C.allPanelsFollowMain(s);
+  assert.deepEqual(cleared.panelFonts, {});
+  assert.equal(cleared.font, 'Rubik', 'the main font stays');
+  assert.equal(cleared.titleFont, 'Bungee', 'the title too');
+  assert.deepEqual(C.buildValues(cleared).panelFonts, {}, 'saved as none, so the server forgets the old ones');
+});
+
+test('unknownFontsAndPanesAreIgnored', () => {
+  const s = C.setPanelFont(C.setTitleFont(C.startState('nebula'), 'Cinzel'), 'queue', 'Space Mono');
+  for (const bad of ['Comic Sans', '', 'inter', undefined, 42, {}, '__proto__', 'constructor', 'toString']) {
+    assert.equal(C.setTitleFont(s, bad), s, 'title ' + String(bad));
+    assert.equal(C.setPanelFont(s, 'queue', bad), s, 'queue ' + String(bad));
+    assert.equal(C.applyFontToAllPanels(s, bad), s, 'all ' + String(bad));
+  }
+  assert.equal(C.applyFontToAllPanels(s, null), s, 'all panels need a font');
+  for (const pane of ['sidebar', 'Queue', '', null, undefined, 3, '__proto__', 'constructor', 'hasOwnProperty']) {
+    assert.equal(C.setPanelFont(s, pane, 'Inter'), s, String(pane));
+    assert.equal(C.setPanelFont(s, pane, null), s, String(pane));
+  }
+  // a theme from the server with fonts or panels this page doesn't know: those are left out...
+  const odd = C.fromTheme(savedTheme({
+    titleFont: 'Comic Sans', panelFonts: { sidebar: 'Inter', queue: 'Comic Sans', history: 'Orbitron' }
+  }), PIECES);
+  assert.equal(odd.titleFont, null);
+  assert.deepEqual(odd.panelFonts, { history: 'Orbitron' });
+  for (const panelFonts of [null, [], ['Inter'], 'Inter', 7, JSON.parse('{"__proto__": "Inter"}')]) {
+    assert.deepEqual(C.fromTheme(savedTheme({ panelFonts: panelFonts }), PIECES).panelFonts, {}, JSON.stringify(panelFonts));
+  }
+  // ...and never reach what is saved or previewed, even put into the state by hand
+  const hand = Object.assign(C.startState('nebula'), {
+    titleFont: 'Comic Sans', panelFonts: { sidebar: 'Inter', queue: 'Comic Sans', lyrics: 'Pacifico' }
+  });
+  assert.equal('titleFont' in C.buildValues(hand), false);
+  assert.deepEqual(C.buildValues(hand).panelFonts, { lyrics: 'Pacifico' });
+  assert.deepEqual(C.previewTheme(hand, '').panelFonts, { lyrics: 'Pacifico' });
+});
+
+test('buildValuesWritesTitleAndPanelFonts', () => {
+  let s = C.setTitleFont(C.startState('revival'), 'Bebas Neue');
+  s = C.setPanelFont(C.setPanelFont(C.setPanelFont(s, 'queue', 'Space Mono'), 'lyrics', 'Pacifico'), 'now-playing', 'Inter');
+  const v = C.buildValues(s);
+  assert.equal(v.font, 'Inter');
+  assert.equal(v.titleFont, 'Bebas Neue');
+  assert.deepEqual(v.panelFonts, { lyrics: 'Pacifico', 'now-playing': 'Inter', queue: 'Space Mono' });
+  assert.deepEqual(Object.keys(v.panelFonts), ['lyrics', 'now-playing', 'queue'], 'in the page order, whatever order they were picked in');
+  assert.notEqual(v.panelFonts, s.panelFonts, "a copy, not the state's own");
+  assert.deepEqual(C.saveRequest(s).values.panelFonts, v.panelFonts);
+  // no title font: none is sent (the starting theme's own); no panel fonts: an empty set
+  const plain = C.buildValues(C.startState('revival'));
+  assert.equal('titleFont' in plain, false);
+  assert.deepEqual(plain.panelFonts, {});
+  // the live preview carries them as the server would send them, so the page behind shows them
+  const t = C.previewTheme(s, '');
+  assert.equal(ThemeApply.usable(t), true);
+  assert.equal(t.titleFont, 'Bebas Neue');
+  assert.deepEqual(t.panelFonts, v.panelFonts);
+  assert.deepEqual(ThemeApply.fontSettings(t).panes, ['lyrics', 'now-playing', 'queue']);
+  assert.equal(ThemeApply.fontSettings(t).title, true);
+  assert.equal('titleFont' in C.previewTheme(C.startState('revival'), ''), false);
+  assert.deepEqual(C.previewTheme(C.startState('revival'), '').panelFonts, {});
+});
+
+test('reopenAndSaveKeepsFonts', () => {
+  // a panel given the main font has it as its own: reopening must not take it for "Main font"
+  const saved = savedTheme({ font: 'Inter', titleFont: 'Bebas Neue', panelFonts: { queue: 'Inter' } });
+  const s = C.fromTheme(saved, PIECES);
+  assert.equal(s.font, 'Inter');
+  assert.equal(s.titleFont, 'Bebas Neue');
+  assert.deepEqual(s.panelFonts, { queue: 'Inter' });
+  const v = C.buildValues(s);
+  assert.equal(v.font, 'Inter');
+  assert.equal(v.titleFont, 'Bebas Neue');
+  assert.deepEqual(v.panelFonts, { queue: 'Inter' }, 'the queue entry stays');
+  // the server's object comes in any order; it goes back in the page order
+  const shuffled = C.fromTheme(savedTheme({ panelFonts: { queue: 'Space Mono', frequent: 'Rubik', lyrics: 'Cinzel' } }), PIECES);
+  assert.deepEqual(Object.keys(C.buildValues(shuffled).panelFonts), ['lyrics', 'frequent', 'queue']);
+  // new colors, or saving as a new theme, keep them
+  assert.equal(C.buildValues(C.setMain(s, '#22c55e')).titleFont, 'Bebas Neue');
+  assert.deepEqual(C.buildValues(C.asNewTheme(s)).panelFonts, { queue: 'Inter' });
+  // starting a new theme from somebody's takes its fonts with its look
+  const theirs = C.startFromTheme(saved, PIECES);
+  assert.equal(theirs.titleFont, 'Bebas Neue');
+  assert.deepEqual(theirs.panelFonts, { queue: 'Inter' });
+});
+
+test('choosingAStartingThemeResetsFonts', () => {
+  const s = C.setPanelFont(C.setTitleFont(C.fromTheme(savedTheme(), PIECES), 'Bebas Neue'), 'queue', 'Space Mono');
+  for (const base of ['dawn', 'ember', 'revival', 'nope']) {
+    const next = C.chooseBase(s, base, PIECES);
+    assert.equal(next.titleFont, null, base + ": the new starting theme's own title");
+    assert.deepEqual(next.panelFonts, {}, base + ': every panel follows the main font');
+    assert.equal(next.font, C.BASE_PALETTES[next.base].font, base);
+  }
+  // a community theme as the starting point: its look, its fonts with it (none here, two there)
+  const plain = C.chooseTheme(s, savedTheme({ mine: false, background: null }), PIECES);
+  assert.equal(plain.titleFont, null);
+  assert.deepEqual(plain.panelFonts, {});
+  const fancy = C.chooseTheme(s, savedTheme({ mine: false, background: null, titleFont: 'Cinzel', panelFonts: { lyrics: 'Pacifico' } }), PIECES);
+  assert.equal(fancy.titleFont, 'Cinzel');
+  assert.deepEqual(fancy.panelFonts, { lyrics: 'Pacifico' });
+  // "Use colors from" changes the colors only: the fonts stay
+  for (const id of ThemeApply.BUILT_IN) {
+    const u = C.useColoursFrom(s, id);
+    assert.equal(u.titleFont, 'Bebas Neue', id);
+    assert.deepEqual(u.panelFonts, { queue: 'Space Mono' }, id);
+  }
+});
+
 // ---- readability
 
 test('theColorsOfAGoodPaletteAreReadableAndVisible', () => {
@@ -879,7 +1044,7 @@ test('anAccentThatFailsGetsAClearerSuggestionNearby', () => {
 
 // ---- the values that are saved
 
-const SHARED_KEYS = ['base', 'colors', 'decorationsOff', 'font', 'name', 'radiusScale', 'visibility'];
+const SHARED_KEYS = ['base', 'colors', 'decorationsOff', 'font', 'name', 'panelFonts', 'radiusScale', 'visibility'];
 
 test('theValuesAreExactlyWhatTheServerTakes', () => {
   const s = Object.assign(C.startState('nebula'), { name: '  Neon Nights  ' });
@@ -1254,6 +1419,8 @@ test('refusedValuesShowTheServersMessageOnTheStepItBelongsTo', () => {
     [400, 'Mini-player main color must be a color like #7c5cff', C.STEP.MINI],
     [400, 'Corners must be a whole number from 0 to 200', C.STEP.TWEAK],
     [400, 'Font must be one of the fonts offered', C.STEP.TWEAK],
+    [400, 'Panel must be one of the panels', C.STEP.TWEAK],
+    [400, 'Panel fonts must be a set of panel names and fonts', C.STEP.TWEAK],
     [400, 'Decorations must be a list of piece names', C.STEP.TWEAK],
     [400, 'Extra decoration color must be a color like #7c5cff', C.STEP.TWEAK],
     [400, 'Mini-player extra decoration color must be a color like #7c5cff', C.STEP.MINI],
@@ -1668,9 +1835,11 @@ test('everyStateTransitionLeavesTheOneItWasGivenAlone', () => {
   C.withoutPicture(base);
   C.asNewTheme(base);
   assert.equal(JSON.stringify(base), frozen);
-  // the pieces and the colors from any theme too, on a starting theme with pieces off and its extra color set by hand
-  const revival = C.setDecoExtra(C.setPiece(C.setPiece(C.makeMini(withPicture(C.startState('revival'))), 'rays', false, PIECES),
-    'glows', false, PIECES), '#ff00aa');
+  // the pieces, the colors from any theme and the fonts too, on a starting theme with pieces off, its extra color set by
+  // hand, a title font and a panel font
+  const revival = C.setPanelFont(C.setTitleFont(C.setDecoExtra(C.setPiece(C.setPiece(
+    C.makeMini(withPicture(C.startState('revival'))), 'rays', false, PIECES), 'glows', false, PIECES), '#ff00aa'),
+  'Bebas Neue'), 'queue', 'Space Mono');
   const before = JSON.stringify(revival);
   const after = [
     C.setPiece(revival, 'record', false, PIECES),
@@ -1682,7 +1851,17 @@ test('everyStateTransitionLeavesTheOneItWasGivenAlone', () => {
     C.tweakColor(revival, 'accentLight', '#123456'),
     C.chooseBase(revival, 'neon', PIECES),
     C.chooseBase(revival, 'nebula', PIECES),
-    C.chooseTheme(revival, savedTheme(), PIECES)
+    C.chooseTheme(revival, savedTheme(), PIECES),
+    C.setFont(revival, 'Syne'),
+    C.setTitleFont(revival, 'Cinzel'),
+    C.setTitleFont(revival, null),
+    C.setPanelFont(revival, 'queue', 'Inter'),
+    C.setPanelFont(revival, 'queue', null),
+    C.setPanelFont(revival, 'lyrics', 'Pacifico'),
+    C.applyFontToAllPanels(revival, 'Orbitron'),
+    C.allPanelsFollowMain(revival),
+    C.setCorners(revival, 40),
+    C.setMain(revival, '#00ff00')
   ];
   assert.equal(JSON.stringify(revival), before);
   // and what they give back shares nothing that could change it later
@@ -1690,8 +1869,11 @@ test('everyStateTransitionLeavesTheOneItWasGivenAlone', () => {
     next.decorationsOff.push('logo');
     next.colors.accent = '#000000';
     if (next.mini) next.mini.colors.accent = '#000000';
+    next.panelFonts.queue = 'Rubik';
+    next.panelFonts.history = 'Rubik';
   }
   assert.equal(JSON.stringify(revival), before);
+  assert.deepEqual(revival.panelFonts, { queue: 'Space Mono' });
 });
 
 // ---- a new theme is made with a mini-player version unless the person skips it
@@ -2048,6 +2230,22 @@ test('thePageDrawsThePiecesAndTheColorChipsFromTheTestedModule', () => {
   // a list that arrives while the creator is open shows its switches and reaches the preview
   assert.match(panelFunction('retryThemePieces'), /if \(themeCreator\) tcPiecesArrived\(themeCreator\);/);
   assert.match(panelFunction('openThemeCreator'), /loadThemePieces\(\)\.then\(function \(\) \{ tcPiecesArrived\(s\); \}\)/);
+});
+
+test('theFineTuneFontsGroupPicksTitleMainAndPanelFontsThroughTheTestedModule', () => {
+  // the single "Font" list is now the Fonts group: Title, Main font (the cards) and Panels, with one shared picker
+  assert.doesNotMatch(CREATOR_CODE, /tcGroup\('Font'/);
+  assert.match(CREATOR_CODE, /function tcFontPicker\(current, choices, onPick[,)]/);
+  for (const name of ["tcGroup('Fonts')", 'TC.setTitleFont(s.state, font)', 'TC.setFont(s.state, font)',
+    'TC.setPanelFont(s.state, pane, font)', 'TC.applyFontToAllPanels(s.state, font)', 'TC.allPanelsFollowMain(s.state)',
+    'tcFontChoices("Starting theme\'s own")', "tcFontChoices('Main font')", "'Apply to all panels'",
+    "'All follow main font'", 'themeKit.PANES.map(', 'PANE_LABELS[pane]', 'TC.FONTS.map(']) {
+    assert.ok(CREATOR_CODE.includes(name), name);
+  }
+  // a list left open is closed when the step goes, when the creator closes and when Cancel asks first
+  assert.match(panelFunction('tcShowStep'), /tcFontPickerOpen = null;/);
+  assert.match(panelFunction('tcClose'), /tcFontPickerOpen = null;/);
+  assert.match(panelFunction('tcCancel'), /if \(tcFontPickerOpen\) tcFontPickerOpen\.close\(false\);/);
 });
 
 test('theThemeListRefreshingDoesNotPutTheRealThemeBackWhileTheCreatorShowsItsPreview', () => {
