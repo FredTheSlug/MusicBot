@@ -232,6 +232,89 @@ test('applyCustomThemeSetsDecoOff', () => {
   assert.equal(PANEL.includes('theme.effects'), false);
 });
 
+const ThemeApply = require('../../main/resources/web/theme-apply.js');
+const FONT_VAR = /^--(title-font|pane-font-)/;
+
+/* The custom properties a theme's title and panel fonts set, by name. */
+function fontVars(root) {
+  return Object.keys(root.props).filter((name) => FONT_VAR.test(name)).sort();
+}
+
+test('applyCustomThemeSetsFonts', () => {
+  const page = themePage(PIECES);
+  // the server's object comes in hash order: the page's order is what counts
+  page.apply(customTheme({ titleFont: 'Bebas Neue', panelFonts: { queue: 'Space Mono', lyrics: 'Pacifico' } }));
+  assert.equal(page.root.getAttribute('data-title-font'), '');
+  assert.equal(page.root.getAttribute('data-pane-fonts'), 'lyrics queue');
+  assert.equal(page.root.props['--title-font'], ThemeApply.FONT_STACKS['Bebas Neue']);
+  assert.equal(page.root.props['--pane-font-queue'], ThemeApply.FONT_STACKS['Space Mono']);
+  assert.equal(page.root.props['--pane-font-lyrics'], ThemeApply.FONT_STACKS['Pacifico']);
+  assert.deepEqual(fontVars(page.root), ['--pane-font-lyrics', '--pane-font-queue', '--title-font']);
+  assert.equal(page.root.props['--font-family'], ThemeApply.FONT_STACKS.Outfit, 'the main font as before');
+
+  // the next theme has a title font only: nothing of the panels is left
+  page.apply(customTheme({ titleFont: 'Cinzel', panelFonts: {} }));
+  assert.equal(page.root.getAttribute('data-title-font'), '');
+  assert.equal(page.root.hasAttribute('data-pane-fonts'), false);
+  assert.deepEqual(fontVars(page.root), ['--title-font']);
+  assert.equal(page.root.props['--title-font'], ThemeApply.FONT_STACKS.Cinzel);
+
+  // panels only, one of them unknown to this page
+  page.apply(customTheme({ panelFonts: { history: 'Orbitron', sidebar: 'Inter', queue: 'Comic Sans' } }));
+  assert.equal(page.root.hasAttribute('data-title-font'), false);
+  assert.equal(page.root.getAttribute('data-pane-fonts'), 'history');
+  assert.deepEqual(fontVars(page.root), ['--pane-font-history']);
+
+  // a theme in the old shape (no titleFont, no panelFonts): the main font only, as before
+  page.apply(customTheme());
+  assert.equal(page.root.hasAttribute('data-title-font'), false);
+  assert.equal(page.root.hasAttribute('data-pane-fonts'), false);
+  assert.deepEqual(fontVars(page.root), []);
+  assert.equal(page.root.props['--font-family'], ThemeApply.FONT_STACKS.Outfit);
+});
+
+test('clearingACustomThemeRemovesItsFonts', () => {
+  const page = themePage(PIECES);
+  const every = {};
+  ThemeApply.PANES.forEach((pane) => { every[pane] = 'Press Start 2P'; });
+  page.apply(customTheme({ titleFont: 'Bebas Neue', panelFonts: every }));
+  assert.equal(page.root.getAttribute('data-pane-fonts'), ThemeApply.PANES.join(' '));
+  assert.equal(fontVars(page.root).length, 8);
+  page.clear();
+  assert.equal(page.root.hasAttribute('data-title-font'), false);
+  assert.equal(page.root.hasAttribute('data-pane-fonts'), false);
+  assert.deepEqual(fontVars(page.root), []);
+  assert.deepEqual(Object.keys(page.root.props), []);
+
+  // every font variable goes, even one the page lost track of
+  page.apply(customTheme({ titleFont: 'Bebas Neue', panelFonts: { lyrics: 'Pacifico' } }));
+  page.root.style.setProperty('--title-font', 'serif');
+  ThemeApply.PANES.forEach((pane) => page.root.style.setProperty('--pane-font-' + pane, 'serif'));
+  page.clear();
+  assert.deepEqual(fontVars(page.root), []);
+
+  // a theme with only a queue font after one with a lyrics font: no lyrics font left behind
+  page.apply(customTheme({ titleFont: 'Bebas Neue', panelFonts: { lyrics: 'Pacifico', queue: 'Space Mono' } }));
+  page.apply(customTheme({ panelFonts: { queue: 'Space Mono' } }));
+  assert.equal(page.root.getAttribute('data-pane-fonts'), 'queue');
+  assert.equal(page.root.hasAttribute('data-title-font'), false);
+  assert.equal('--pane-font-lyrics' in page.root.props, false);
+  assert.equal('--title-font' in page.root.props, false);
+  assert.deepEqual(fontVars(page.root), ['--pane-font-queue']);
+
+  // a built-in theme from a page whose theme scripts didn't load (applyTheme clears too): nothing breaks
+  const bare = fakeHtml();
+  const context = vm.createContext({
+    document: { documentElement: bare },
+    themeKit: null,
+    customApplied: [],
+    customThemes: { activeId: '', activeName: '', activeJson: '' },
+    themeBase: ''
+  });
+  vm.runInContext(panelFunction('clearCustomTheme'), context);
+  assert.doesNotThrow(() => vm.runInContext('clearCustomTheme()', context));
+});
+
 test('theCreatorPreviewSetsDecoOff', () => {
   // the creator's live preview goes through applyCustomTheme like a saved theme: its pieces reach <html data-deco-off>
   const TC = require('../../main/resources/web/theme-creator.js');

@@ -5875,6 +5875,68 @@
         html[data-custom-theme][data-custom-picture] body::before {
             display: none;
         }
+
+        /*
+         * A custom theme's title font and its panels' own fonts (script sets data-title-font, data-pane-fonts="<pane
+         * ids>" and --title-font / --pane-font-<id>). A panel with a font of its own uses it for all its text, the
+         * starting theme's font touches inside it included (Revival's serif, Victory's Syne, Sumi's Mincho, Cipher's and
+         * Signal's mono, Steel's numbers), so these win with !important: no other font-family in the stylesheet is
+         * important (a test keeps it so). A panel without one follows the main font (--font-family) as before.
+         */
+        html[data-custom-theme][data-pane-fonts~="lyrics"] .layout-pane[data-pane-id="lyrics"],
+        html[data-custom-theme][data-pane-fonts~="lyrics"] .layout-pane[data-pane-id="lyrics"] *,
+        html[data-custom-theme][data-pane-fonts~="lyrics"] .layout-pane[data-pane-id="lyrics"] *::before,
+        html[data-custom-theme][data-pane-fonts~="lyrics"] .layout-pane[data-pane-id="lyrics"] *::after {
+            font-family: var(--pane-font-lyrics) !important;
+        }
+
+        html[data-custom-theme][data-pane-fonts~="now-playing"] .layout-pane[data-pane-id="now-playing"],
+        html[data-custom-theme][data-pane-fonts~="now-playing"] .layout-pane[data-pane-id="now-playing"] *,
+        html[data-custom-theme][data-pane-fonts~="now-playing"] .layout-pane[data-pane-id="now-playing"] *::before,
+        html[data-custom-theme][data-pane-fonts~="now-playing"] .layout-pane[data-pane-id="now-playing"] *::after {
+            font-family: var(--pane-font-now-playing) !important;
+        }
+
+        html[data-custom-theme][data-pane-fonts~="add-music"] .layout-pane[data-pane-id="add-music"],
+        html[data-custom-theme][data-pane-fonts~="add-music"] .layout-pane[data-pane-id="add-music"] *,
+        html[data-custom-theme][data-pane-fonts~="add-music"] .layout-pane[data-pane-id="add-music"] *::before,
+        html[data-custom-theme][data-pane-fonts~="add-music"] .layout-pane[data-pane-id="add-music"] *::after {
+            font-family: var(--pane-font-add-music) !important;
+        }
+
+        html[data-custom-theme][data-pane-fonts~="history"] .layout-pane[data-pane-id="history"],
+        html[data-custom-theme][data-pane-fonts~="history"] .layout-pane[data-pane-id="history"] *,
+        html[data-custom-theme][data-pane-fonts~="history"] .layout-pane[data-pane-id="history"] *::before,
+        html[data-custom-theme][data-pane-fonts~="history"] .layout-pane[data-pane-id="history"] *::after {
+            font-family: var(--pane-font-history) !important;
+        }
+
+        html[data-custom-theme][data-pane-fonts~="frequent"] .layout-pane[data-pane-id="frequent"],
+        html[data-custom-theme][data-pane-fonts~="frequent"] .layout-pane[data-pane-id="frequent"] *,
+        html[data-custom-theme][data-pane-fonts~="frequent"] .layout-pane[data-pane-id="frequent"] *::before,
+        html[data-custom-theme][data-pane-fonts~="frequent"] .layout-pane[data-pane-id="frequent"] *::after {
+            font-family: var(--pane-font-frequent) !important;
+        }
+
+        html[data-custom-theme][data-pane-fonts~="playlists"] .layout-pane[data-pane-id="playlists"],
+        html[data-custom-theme][data-pane-fonts~="playlists"] .layout-pane[data-pane-id="playlists"] *,
+        html[data-custom-theme][data-pane-fonts~="playlists"] .layout-pane[data-pane-id="playlists"] *::before,
+        html[data-custom-theme][data-pane-fonts~="playlists"] .layout-pane[data-pane-id="playlists"] *::after {
+            font-family: var(--pane-font-playlists) !important;
+        }
+
+        html[data-custom-theme][data-pane-fonts~="queue"] .layout-pane[data-pane-id="queue"],
+        html[data-custom-theme][data-pane-fonts~="queue"] .layout-pane[data-pane-id="queue"] *,
+        html[data-custom-theme][data-pane-fonts~="queue"] .layout-pane[data-pane-id="queue"] *::before,
+        html[data-custom-theme][data-pane-fonts~="queue"] .layout-pane[data-pane-id="queue"] *::after {
+            font-family: var(--pane-font-queue) !important;
+        }
+
+        /* The title ("Clout Kings Music Bot"): its own font over the starting theme's (Revival's serif logo). */
+        html[data-custom-theme][data-title-font] .header .logo {
+            font-family: var(--title-font) !important;
+        }
+
         /*
          * The guided theme creator. It has colors of its own (the --tc-* ones) and not the theme's: the page behind it is
          * being re-colored while it is used, and the window has to stay readable whatever is chosen. At phone width it
@@ -6622,9 +6684,11 @@
         // A custom theme is its base theme plus values given one CSS variable at a time to style.setProperty (never
         // CSS text, never innerHTML), a fixed #themeBackdrop layer for its picture, and attributes on <html>:
         // data-custom-theme="<id>" while one is on, data-deco-off="<ids>" for its base's decoration pieces that are off
-        // (ThemeApply.decoOffFor, from /web/theme-pieces.json), and data-custom-picture while it shows a picture. Names
-        // only ever go in with textContent, isolated so they can't reorder the text around them. The checks live in
-        // theme-apply.js and theme-palette.js (tested in Node); without them the panel offers the built-in themes only.
+        // (ThemeApply.decoOffFor, from /web/theme-pieces.json), data-custom-picture while it shows a picture, and
+        // data-title-font / data-pane-fonts="<pane ids>" for its title's and panels' own fonts (ThemeApply.fontSettings,
+        // with --title-font / --pane-font-<id>). Names only ever go in with textContent, isolated so they can't reorder
+        // the text around them. The checks live in theme-apply.js and theme-palette.js (tested in Node); without them
+        // the panel offers the built-in themes only.
         var themeKit = window.ThemeApply && window.ThemePalette ? window.ThemeApply : null;
         var themeChoice = 'nebula';   // what the person picked: a built-in id or custom:<id>
         var themeShown = 'nebula';    // what is applied now (a custom choice shows its base until the list arrives)
@@ -6699,6 +6763,13 @@
             root.removeAttribute('data-custom-theme');
             root.removeAttribute('data-deco-off');
             root.removeAttribute('data-custom-picture');
+            root.removeAttribute('data-title-font');
+            root.removeAttribute('data-pane-fonts');
+            // every font variable a theme can set, even one customApplied lost track of: no font is left behind
+            if (themeKit) {
+                root.style.removeProperty('--title-font');
+                themeKit.PANES.forEach(function (id) { root.style.removeProperty('--pane-font-' + id); });
+            }
             customThemes.activeId = '';
             customThemes.activeName = '';
             customThemes.activeJson = '';
@@ -6727,6 +6798,13 @@
             }
             var stack = themeKit.fontStack(theme.font);
             if (stack) setCustomProperty('--font-family', stack);
+            // the title's and the panels' own fonts: a variable each, and the attributes the font rules hang off
+            var fonts = themeKit.fontSettings(theme);
+            Object.keys(fonts.vars).forEach(function (name) { setCustomProperty(name, fonts.vars[name]); });
+            if (fonts.title) root.setAttribute('data-title-font', '');
+            else root.removeAttribute('data-title-font');
+            if (fonts.panes.length) root.setAttribute('data-pane-fonts', fonts.panes.join(' '));
+            else root.removeAttribute('data-pane-fonts');
             setThemeBackdrop(back);
             themeShown = 'custom:' + theme.id;
             themeBase = theme.base;

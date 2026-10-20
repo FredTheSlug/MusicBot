@@ -1,8 +1,8 @@
 /*
  * The checks and small calculations behind showing custom themes in the panel: which themes may be used at
  * all, how their names are shown, which picture links are accepted, how a radius is scaled, how a choice falls
- * back to its base theme, the values of the background layer, and which decoration pieces are off. Pure functions,
- * no DOM.
+ * back to its base theme, the values of the background layer, which decoration pieces are off, and the title's and
+ * the panels' own fonts. Pure functions, no DOM.
  * Loaded by the panel as a classic script (window.ThemeApply, after theme-palette.js) and by Node for tests.
  *
  * Nothing here builds CSS text: callers get single values to give to element.style.setProperty.
@@ -58,6 +58,10 @@
         ids[font] = font.toLowerCase().replace(/ /g, '-');
         return ids;
     }, {}));
+
+    /* The panel's 7 panes (.layout-pane[data-pane-id]), in the page's order (its PANE_IDS_ORDER, the server's
+       ThemeFile.PANES; a test keeps the three equal). A theme can give each its own font. */
+    var PANES = Object.freeze(['lyrics', 'now-playing', 'add-music', 'history', 'frequent', 'playlists', 'queue']);
 
     /* Every custom property of the stylesheet that holds a corner radius (a test keeps this list complete). */
     var RADIUS_VARS = Object.freeze(['--card-radius', '--col-radius', '--col-resize-radius', '--logo-icon-radius',
@@ -170,6 +174,31 @@
     /* The font-family value for one of the fonts, or null. */
     function fontStack(font) {
         return typeof font === 'string' && Object.prototype.hasOwnProperty.call(FONT_STACKS, font) ? FONT_STACKS[font] : null;
+    }
+
+    /*
+     * A theme's title and panel fonts (its titleFont and panelFonts, which a theme from before them hasn't got):
+     * { vars, title, panes }. vars: the custom properties to set, --title-font and --pane-font-<pane id>, each a font
+     * stack; title: it has a title font (<html data-title-font>); panes: the panes with a font of their own, in PANES
+     * order (<html data-pane-fonts>, space separated; the server's object comes in any order). An unknown font or pane
+     * is left out, so that pane follows the main font (and the title keeps the starting theme's own).
+     */
+    function fontSettings(theme) {
+        var out = { vars: {}, title: false, panes: [] };
+        if (!isObject(theme)) return out;
+        var title = fontStack(theme.titleFont);
+        if (title) {
+            out.vars['--title-font'] = title;
+            out.title = true;
+        }
+        var own = isObject(theme.panelFonts) ? theme.panelFonts : null;
+        PANES.forEach(function (pane) {
+            var stack = own && Object.prototype.hasOwnProperty.call(own, pane) ? fontStack(own[pane]) : null;
+            if (!stack) return;
+            out.vars['--pane-font-' + pane] = stack;
+            out.panes.push(pane);
+        });
+        return out;
     }
 
     /* ---- names ---- */
@@ -325,6 +354,7 @@
         BUILT_IN: BUILT_IN,
         FONT_STACKS: FONT_STACKS,
         FONT_IDS: FONT_IDS,
+        PANES: PANES,
         RADIUS_VARS: RADIUS_VARS,
         PIECE_ID: PIECE_ID,
         UNTITLED: UNTITLED,
@@ -334,6 +364,7 @@
         backdrop: backdrop,
         scaleRadius: scaleRadius,
         fontStack: fontStack,
+        fontSettings: fontSettings,
         displayName: displayName,
         personName: personName,
         isolate: isolate,

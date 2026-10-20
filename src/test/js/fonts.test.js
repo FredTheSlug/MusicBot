@@ -8,6 +8,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const ThemeApply = require('../../main/resources/web/theme-apply.js');
+const Colors = require('./css-colors.js');
 
 const WEB = path.join(__dirname, '../../main/resources/web');
 const FONTS_DIR = path.join(WEB, 'fonts');
@@ -135,6 +136,56 @@ test('japaneseStacksNameTheComputersJapaneseFonts', () => {
     assert.ok(at > stack.indexOf("'" + named[0] + "'"), stack + ' names ' + system + ' after ' + named[0]);
     assert.match(stack.slice(at + system.length), /, (sans-serif|serif)$/, stack + ': before the generic family');
   }
+});
+
+/* The panel's own font rules: a panel with a font of its own (all its text, the starting theme's touches included),
+   and the title. */
+function paneSelectors(id) {
+  const pane = 'html[data-custom-theme][data-pane-fonts~="' + id + '"] .layout-pane[data-pane-id="' + id + '"]';
+  return [pane, pane + ' *', pane + ' *::before', pane + ' *::after'];
+}
+const TITLE_SELECTOR = 'html[data-custom-theme][data-title-font] .header .logo';
+
+/* The font rules as [{ selectors, decl }] the stylesheet should have: one per pane, and the title's. */
+function fontRules() {
+  return ThemeApply.PANES.map((id) => ({ selectors: paneSelectors(id), value: 'var(--pane-font-' + id + ')' }))
+    .concat([{ selectors: [TITLE_SELECTOR], value: 'var(--title-font)' }]);
+}
+
+test('theFontRulesCoverTitleAndEveryPane', () => {
+  assert.ok(Array.isArray(ThemeApply.PANES) && ThemeApply.PANES.length === 7, 'ThemeApply.PANES');
+  const rules = Colors.parseCss(Colors.panelCss()).filter((r) => r.type === 'style');
+  const lastTheme = rules.reduce((last, r, i) => (r.selectors.some((s) => {
+    const n = Colors.normalizeSelector(s);
+    return Colors.themeOfSelector(n) !== null || Colors.customThemeOf(n) !== null;
+  }) ? i : last), -1);
+  for (const want of fontRules()) {
+    const found = rules.map((r, i) => ({ r: r, i: i })).filter(({ r }) => {
+      const selectors = r.selectors.map(Colors.normalizeSelector);
+      return want.selectors.every((s) => selectors.includes(s));
+    });
+    assert.equal(found.length, 1, want.selectors[0] + ': one rule with ' + want.selectors.join(', '));
+    const { r, i } = found[0];
+    assert.deepEqual(r.at, [], want.selectors[0] + ': not inside @media');
+    assert.deepEqual(r.decls, [{ prop: 'font-family', value: want.value, important: true }], want.selectors[0]);
+    assert.ok(i > lastTheme, want.selectors[0] + ': after the last theme block');
+  }
+});
+
+test('onlyTheFontRulesUseImportant', () => {
+  const allowed = new Set();
+  fontRules().forEach((want) => want.selectors.forEach((s) => allowed.add(s + '|' + want.value)));
+  const important = Colors.declarations(Colors.panelCss())
+    .filter((d) => (d.decl.prop === 'font-family' || d.decl.prop === 'font') && d.decl.important);
+  assert.equal(important.length, allowed.size, 'the font rules are there, every selector of them');
+  for (const d of important) {
+    assert.ok(allowed.has(d.selector + '|' + d.decl.value), d.selector + ' { ' + d.decl.prop + ': ' + d.decl.value + ' !important }');
+  }
+  // nor in a style attribute or a string of the page's scripts: the font rules' 8 declarations only
+  const index = fs.readFileSync(path.join(WEB, 'index.html'), 'utf8');
+  const written = index.match(/(?<![-\w])font(?:-family)?\s*:[^;{}"]*!\s*important/gi) || [];
+  assert.equal(written.length, fontRules().length, written.join('\n'));
+  assert.doesNotMatch(index, /setProperty\(\s*['"]font[^\n]*['"]important['"]/);
 });
 
 test('noGoogleFontsLeft', () => {

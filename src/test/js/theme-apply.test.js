@@ -227,6 +227,77 @@ test('fontStackIsNullForUnknownFonts', () => {
   assert.equal(ThemeApply.fontStack('IBM Plex Mono'), "'IBM Plex Mono', ui-monospace, 'Cascadia Code', 'Consolas', monospace");
 });
 
+// ---- the title's and the panels' own fonts
+
+test('fontSettingsReadsTitleAndPanels', () => {
+  const fonts = ThemeApply.fontSettings(theme({ titleFont: 'Bebas Neue', panelFonts: { queue: 'Space Mono', lyrics: 'Pacifico' } }));
+  assert.deepEqual(fonts.vars, {
+    '--title-font': ThemeApply.FONT_STACKS['Bebas Neue'],
+    '--pane-font-queue': ThemeApply.FONT_STACKS['Space Mono'],
+    '--pane-font-lyrics': ThemeApply.FONT_STACKS['Pacifico']
+  });
+  assert.deepEqual(fonts.panes, ['lyrics', 'queue'], 'in the page order, whatever order the server sent them in');
+  assert.equal(fonts.title, true);
+  // every pane, each with a font
+  const all = {};
+  ThemeApply.PANES.forEach((pane, i) => { all[pane] = Object.keys(ThemeApply.FONT_STACKS)[i]; });
+  const every = ThemeApply.fontSettings(theme({ panelFonts: all }));
+  assert.deepEqual(every.panes, [...ThemeApply.PANES]);
+  assert.equal(every.title, false, 'no title font: the starting theme\'s own');
+  assert.equal(Object.keys(every.vars).length, 7);
+  for (const pane of ThemeApply.PANES) assert.equal(every.vars['--pane-font-' + pane], ThemeApply.FONT_STACKS[all[pane]], pane);
+  // a panel given the main font keeps it as its own
+  const same = ThemeApply.fontSettings(theme({ font: 'Outfit', panelFonts: { history: 'Outfit' } }));
+  assert.deepEqual(same.panes, ['history']);
+  assert.equal(same.vars['--pane-font-history'], ThemeApply.FONT_STACKS.Outfit);
+});
+
+test('fontSettingsSkipsUnknowns', () => {
+  const fonts = ThemeApply.fontSettings(theme({
+    titleFont: 'Comic Sans',
+    panelFonts: { queue: 'Comic Sans', lyrics: 'Pacifico', sidebar: 'Inter', constructor: 'Inter', history: null,
+      frequent: 5, playlists: '__proto__', 'now-playing': ['Inter'] }
+  }));
+  assert.deepEqual(fonts.vars, { '--pane-font-lyrics': ThemeApply.FONT_STACKS['Pacifico'] });
+  assert.deepEqual(fonts.panes, ['lyrics']);
+  assert.equal(fonts.title, false);
+  for (const titleFont of [null, '', 5, {}, 'constructor', '__proto__', 'inter']) {
+    assert.equal(ThemeApply.fontSettings(theme({ titleFont: titleFont })).title, false, String(titleFont));
+  }
+  // panelFonts that isn't an object of panes
+  for (const panelFonts of [null, 'Inter', 5, ['Inter'], true]) {
+    const none = ThemeApply.fontSettings(theme({ panelFonts: panelFonts }));
+    assert.deepEqual(none.panes, [], String(panelFonts));
+    assert.deepEqual(none.vars, {}, String(panelFonts));
+  }
+  // a pane id only by inheritance is no pane of the theme's
+  const inherited = Object.create({ queue: 'Inter' });
+  assert.deepEqual(ThemeApply.fontSettings(theme({ panelFonts: inherited })).panes, []);
+  for (const notATheme of [null, undefined, 'theme', 5, []]) {
+    assert.deepEqual(ThemeApply.fontSettings(notATheme), { vars: {}, title: false, panes: [] }, String(notATheme));
+  }
+});
+
+test('aThemeWithoutPanelFontsLeavesNone', () => {
+  // a theme saved before the title and panel fonts: the main font only, as before
+  const old = theme();
+  assert.equal('titleFont' in old || 'panelFonts' in old, false);
+  assert.deepEqual(ThemeApply.fontSettings(old), { vars: {}, title: false, panes: [] });
+  // the API's form of "none": no titleFont, panelFonts {}
+  assert.deepEqual(ThemeApply.fontSettings(theme({ panelFonts: {} })), { vars: {}, title: false, panes: [] });
+});
+
+test('panesMatchThePage', () => {
+  const page = /const PANE_IDS_ORDER = \[([^\]]*)\];/.exec(INDEX);
+  assert.ok(page, 'PANE_IDS_ORDER not found');
+  const ids = [...page[1].matchAll(/'([a-z-]+)'/g)].map((m) => m[1]);
+  assert.equal(ids.length, 7);
+  assert.ok(Array.isArray(ThemeApply.PANES), 'ThemeApply.PANES');
+  assert.deepEqual([...ThemeApply.PANES], ids);
+  assert.deepEqual([...ThemeApply.PANES], javaList('PANES'));
+  assert.ok(Object.isFrozen(ThemeApply.PANES));
+});
+
 // ---- names
 
 test('displayNameKeepsOrdinaryNamesAsTheyAre', () => {
