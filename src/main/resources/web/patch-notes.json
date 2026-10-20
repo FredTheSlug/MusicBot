@@ -1,6 +1,19 @@
 {
   "notes": [
     {
+      "id": "2026-10-20",
+      "date": "2026-10-20",
+      "title": "Fonts for your themes",
+      "app": "0.8.0",
+      "items": [
+        { "area": "Panel", "text": "15 new fonts for your themes, from clean ones like Poppins and Space Grotesk to Bebas Neue, Pacifico and Press Start 2P." },
+        { "area": "Panel", "text": "A custom theme can give the \"Clout Kings Music Bot\" title its own font. In the theme creator, open \"Want to tweak more?\" on the Fine-tune step and look under Fonts." },
+        { "area": "Panel", "text": "Give each panel its own font, or pick one with \"Apply to all panels\". Panels left on \"Main font\" keep the starting theme's own look." },
+        { "area": "Panel", "text": "Fonts now come from the bot itself instead of Google." },
+        { "area": "Mini-player", "text": "The mini-player uses your theme's font, the new ones included, straight from the app. You need the updated app (0.8.0) for this." }
+      ]
+    },
+    {
       "id": "2026-10-17",
       "date": "2026-10-17",
       "title": "More control over your themes",
