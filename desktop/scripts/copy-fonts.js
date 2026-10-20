@@ -54,8 +54,9 @@ function copyFonts(source, target) {
     if (e.code !== 'ENOENT') throw e;
   }
   if (old && !old.isDirectory()) throw new Error(dest + " is there but isn't a folder (a link or a file): delete it first");
-  // a plain folder: its files and folders go with it (a link inside it is removed, never followed)
-  if (old) fs.rmSync(dest, { recursive: true });
+  // a plain folder: its files and folders go with it (a link inside it is removed, never followed); retried, as on
+  // Windows an open handle (a running tauri dev, an explorer window) can make one try fail with EBUSY or EPERM
+  if (old) fs.rmSync(dest, { recursive: true, maxRetries: 5, retryDelay: 100 });
   return copyTree(from, dest);
 }
 

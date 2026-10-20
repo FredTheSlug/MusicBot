@@ -364,4 +364,20 @@ test('theDesktopCopiesTheBotsFonts', (t) => {
   }
   assert.deepEqual(tree(target), want);
   neighboursKept('after the refusals');
+
+  // the old copy's delete is retried: on Windows an open handle (a running tauri dev, an explorer window) makes a
+  // single try fail with EBUSY or EPERM and stop the build
+  const rmSync = fs.rmSync;
+  const deletes = [];
+  fs.rmSync = (file, options) => {
+    deletes.push([file, options]);
+    return rmSync(file, options);
+  };
+  try {
+    copy.copyFonts(FONTS_DIR, target);
+  } finally {
+    fs.rmSync = rmSync;
+  }
+  assert.deepEqual(deletes, [[target, { recursive: true, maxRetries: 5, retryDelay: 100 }]]);
+  assert.deepEqual(tree(target), want);
 });
