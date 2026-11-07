@@ -24,7 +24,6 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.net.URI;
-import java.net.URLEncoder;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
@@ -36,6 +35,8 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
+import java.util.function.Function;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -51,24 +52,34 @@ public final class SpotifyResolver
     private static final Pattern SPOTIFY_URI = Pattern.compile(
             "(?i)spotify:(track|album|playlist|artist):([a-zA-Z0-9]+)");
 
+    /** Spotify's embed player answers a browser; the bot's own User-Agent may get a different page. */
+    private static final String BROWSER_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36";
+
     private final HttpClient http;
     private final String clientId;
     private final String clientSecret;
-    private final String market;
     private final int maxPlaylistTracks;
+    private final Function<String, CompletableFuture<EmbedPage>> embedPages;
 
     private volatile String accessToken;
     private volatile long tokenExpiresAtMs;
 
-    private SpotifyResolver(String clientId, String clientSecret, String market, int maxPlaylistTracks)
+    private SpotifyResolver(String clientId, String clientSecret, int maxPlaylistTracks)
+    {
+        this(clientId, clientSecret, maxPlaylistTracks, null);
+    }
+
+    /** {@code embedPages} fetches an embed page (null: over the network); tests pass their own. */
+    SpotifyResolver(String clientId, String clientSecret, int maxPlaylistTracks,
+                    Function<String, CompletableFuture<EmbedPage>> embedPages)
     {
         this.clientId = clientId;
         this.clientSecret = clientSecret;
-        this.market = market == null || market.isBlank() ? "US" : market.trim().toUpperCase(Locale.ROOT);
         this.maxPlaylistTracks = Math.max(1, maxPlaylistTracks);
         this.http = HttpClient.newBuilder()
                 .connectTimeout(Duration.ofSeconds(10))
                 .build();
+        this.embedPages = embedPages != null ? embedPages : this::fetchEmbedPage;
     }
 
     public static SpotifyResolver create(BotConfig config)
@@ -82,7 +93,7 @@ public final class SpotifyResolver
             log.warn("Spotify is enabled but clientid/clientsecret are not set; Spotify links will not resolve.");
             return null;
         }
-        return new SpotifyResolver(id, secret, config.getSpotifyMarket(), config.getSpotifyMaxPlaylistTracks());
+        return new SpotifyResolver(id, secret, config.getSpotifyMaxPlaylistTracks());
     }
 
     public boolean isSpotifyUrl(String input)
@@ -95,12 +106,18 @@ public final class SpotifyResolver
         SpotifyLink link = parseLink(input);
         if (link == null)
             return CompletableFuture.completedFuture(SpotifyResolveResult.failure("Not a Spotify URL."));
-        return ensureToken()
-                .thenCompose(token -> resolveLink(link))
+        // Playlists and artists come from the embed player, which needs no token.
+        boolean embed = "playlist".equals(link.type) || "artist".equals(link.type);
+        CompletableFuture<SpotifyResolveResult> work = embed ? resolveLink(link) : ensureToken().thenCompose(token -> resolveLink(link));
+        return work
                 .exceptionally(ex ->
                 {
                     log.warn("Spotify resolve failed for {}", input, ex);
-                    String msg = ex.getMessage();
+                    // A failed step arrives wrapped ("java.lang.IllegalStateException: ..."): show what went wrong.
+                    Throwable cause = ex;
+                    while (cause instanceof CompletionException && cause.getCause() != null)
+                        cause = cause.getCause();
+                    String msg = cause.getMessage();
                     if (msg == null || msg.isBlank())
                         msg = "Could not resolve Spotify link.";
                     return SpotifyResolveResult.failure(msg);
@@ -152,9 +169,7 @@ public final class SpotifyResolver
             case "playlist":
                 return resolvePlaylist(link.id);
             case "artist":
-                return apiGet("artists/" + link.id + "/top-tracks?market=" + urlEncode(market))
-                        .thenApply(this::topTracksToQueries)
-                        .thenApply(list -> SpotifyResolveResult.success(list, "Top tracks"));
+                return resolveArtist(link.id);
             default:
                 return CompletableFuture.completedFuture(
                         SpotifyResolveResult.failure("Unsupported Spotify link type: " + link.type));
@@ -171,14 +186,64 @@ public final class SpotifyResolver
         });
     }
 
+    /**
+     * A playlist's songs from Spotify's embed player: since March 2026 the Web API gives an app only a playlist's name
+     * (its songs only to the user who owns it), while the embed player lists up to 100 songs of any public playlist.
+     */
     private CompletableFuture<SpotifyResolveResult> resolvePlaylist(String playlistId)
     {
-        return apiGet("playlists/" + playlistId).thenCompose(plJson ->
+        return embed("playlist", playlistId, "That Spotify playlist is private, deleted, or doesn't exist.").thenApply(listing ->
         {
-            String title = plJson.has("name") ? plJson.get("name").getAsString() : "Playlist";
-            return fetchAllPaged("playlists/" + playlistId + "/tracks", "items")
-                    .thenApply(items -> buildFromPlaylistItems(items, title));
+            List<String> queries = SpotifyEmbed.queries(listing, maxPlaylistTracks);
+            if (queries.isEmpty())
+                return SpotifyResolveResult.failure("No playable tracks found in that Spotify playlist.");
+            String name = listing.name.isBlank() ? "Playlist" : listing.name;
+            return SpotifyResolveResult.success(queries, SpotifyEmbed.playlistTitle(name, listing.items.size()));
         });
+    }
+
+    /** An artist's top tracks from the embed player (the Web API's top-tracks endpoint is closed to apps since March 2026). */
+    private CompletableFuture<SpotifyResolveResult> resolveArtist(String artistId)
+    {
+        return embed("artist", artistId, "That Spotify artist couldn't be found.").thenApply(listing ->
+        {
+            List<String> queries = SpotifyEmbed.queries(listing, maxPlaylistTracks);
+            if (queries.isEmpty())
+                return SpotifyResolveResult.failure("No playable tracks found for that Spotify artist.");
+            return SpotifyResolveResult.success(queries, listing.name.isBlank() ? "Top tracks" : listing.name + " top tracks");
+        });
+    }
+
+    private CompletableFuture<SpotifyEmbed.Listing> embed(String type, String id, String notFound)
+    {
+        return embedPages.apply(SpotifyEmbed.url(type, id)).thenApply(page ->
+        {
+            if (page.status == 404)
+                throw new IllegalStateException(notFound);
+            if (page.status < 200 || page.status >= 300)
+                throw new IllegalStateException("Spotify didn't answer (HTTP " + page.status + "). Try again in a moment.");
+            try
+            {
+                return SpotifyEmbed.parse(page.body);
+            }
+            catch (SpotifyEmbed.NotFound e)
+            {
+                throw new IllegalStateException(notFound);
+            }
+        });
+    }
+
+    private CompletableFuture<EmbedPage> fetchEmbedPage(String url)
+    {
+        HttpRequest request = HttpRequest.newBuilder()
+                .uri(URI.create(url))
+                .timeout(Duration.ofSeconds(20))
+                .header("User-Agent", BROWSER_UA)
+                .header("Accept-Language", "en")
+                .GET()
+                .build();
+        return http.sendAsync(request, HttpResponse.BodyHandlers.ofString())
+                .thenApply(resp -> new EmbedPage(resp.statusCode(), resp.body()));
     }
 
     private CompletableFuture<JsonObject> apiGet(String path)
@@ -282,47 +347,6 @@ public final class SpotifyResolver
         return SpotifyResolveResult.success(queries, collectionTitle);
     }
 
-    private SpotifyResolveResult buildFromPlaylistItems(JsonArray items, String collectionTitle)
-    {
-        List<String> queries = new ArrayList<>();
-        for (JsonElement el : items)
-        {
-            if (!el.isJsonObject())
-                continue;
-            JsonObject row = el.getAsJsonObject();
-            if (!row.has("track") || row.get("track").isJsonNull())
-                continue;
-            JsonObject track = row.getAsJsonObject("track");
-            if (track.has("is_local") && track.get("is_local").getAsBoolean())
-                continue;
-            String q = trackToQuery(track);
-            if (q != null && !q.isBlank())
-                queries.add(q);
-            if (queries.size() >= maxPlaylistTracks)
-                break;
-        }
-        if (queries.isEmpty())
-            return SpotifyResolveResult.failure("No playable tracks found in that Spotify playlist.");
-        return SpotifyResolveResult.success(queries, collectionTitle);
-    }
-
-    private List<String> topTracksToQueries(JsonObject json)
-    {
-        List<String> queries = new ArrayList<>();
-        if (!json.has("tracks") || !json.get("tracks").isJsonArray())
-            return queries;
-        for (JsonElement el : json.getAsJsonArray("tracks"))
-        {
-            if (el.isJsonObject())
-            {
-                String q = trackToQuery(el.getAsJsonObject());
-                if (q != null && !q.isBlank())
-                    queries.add(q);
-            }
-        }
-        return queries;
-    }
-
     private String trackToQuery(JsonObject track)
     {
         if (track == null)
@@ -371,9 +395,17 @@ public final class SpotifyResolver
         return null;
     }
 
-    private static String urlEncode(String s)
+    /** An embed page as fetched: its HTTP status and body. */
+    static final class EmbedPage
     {
-        return URLEncoder.encode(s, StandardCharsets.UTF_8);
+        final int status;
+        final String body;
+
+        EmbedPage(int status, String body)
+        {
+            this.status = status;
+            this.body = body;
+        }
     }
 
     public static final class SpotifyLink

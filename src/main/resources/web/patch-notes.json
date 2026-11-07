@@ -1,6 +1,18 @@
 {
   "notes": [
     {
+      "id": "2026-11-07",
+      "date": "2026-11-07",
+      "title": "Spotify playlists play again",
+      "items": [
+        { "area": "Panel", "text": "Spotify playlists play again. Spotify stopped letting bots read playlists in March, so the bot now reads them from Spotify's public playlist player instead. Long playlists play their first 100 songs." },
+        { "area": "Panel", "text": "Spotify's own playlists, like Today's Top Hits and RapCaviar, can be played now too." },
+        { "area": "Panel", "text": "Spotify artist links play the artist's top 10 again." },
+        { "area": "Panel", "text": "A private or deleted Spotify playlist now says so instead of showing an error code." },
+        { "area": "Discord", "text": "Spotify playlist and artist links work again with the play command." }
+      ]
+    },
+    {
       "id": "2026-10-20",
       "date": "2026-10-20",
       "title": "Fonts for your themes",
