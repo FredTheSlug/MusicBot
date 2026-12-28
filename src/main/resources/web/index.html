@@ -10198,6 +10198,54 @@
             }
         }
 
+        // The live connection heals itself. While it is open the page pings the bot every WS_PING_MS, and a socket that
+        // hears nothing at all in the WS_PONG_WAIT_MS after a ping is taken for dead and replaced at once. A connection
+        // that dies without a close (a network blip, the PC asleep, half-open TCP) would otherwise look open for good.
+        var WS_PING_MS = 25000;
+        var WS_PONG_WAIT_MS = 10000;
+        var WS_RECONNECT_MS = 3000;
+        var wsPingTimer = null;
+        var wsPongTimer = null;
+        var wsReconnectTimer = null;
+
+        function wsStopHeartbeat() {
+            clearInterval(wsPingTimer);
+            wsPingTimer = null;
+            clearTimeout(wsPongTimer);
+            wsPongTimer = null;
+        }
+
+        /** Lets go of a socket on purpose: its handlers first, so its close doesn't schedule a reconnect. */
+        function wsForget(sock) {
+            sock.onopen = null;
+            sock.onmessage = null;
+            sock.onclose = null;
+            sock.onerror = null;
+            try { sock.close(); } catch (e) {}
+        }
+
+        /** Pings the bot; when nothing comes back within WS_PONG_WAIT_MS, a new socket replaces this one. */
+        function wsPing() {
+            if (!ws || ws.readyState !== WebSocket.OPEN) return;
+            try { ws.send('ping'); } catch (e) {}
+            if (wsPongTimer) return; // already waiting for an answer: that wait stands
+            wsPongTimer = setTimeout(function() {
+                wsPongTimer = null;
+                connectWS(); // its onopen catches the page up
+            }, WS_PONG_WAIT_MS);
+        }
+
+        /** Back in view, or back online: a socket that isn't open is replaced now; an open one is checked, and the view caught up. */
+        function wsCatchUp() {
+            if (!currentGuild) return;
+            if (!ws || ws.readyState !== WebSocket.OPEN) {
+                connectWS();
+                return;
+            }
+            wsPing();
+            refreshAll();
+        }
+
         function ensureWebSocket() {
             if (!currentGuild) return;
             var alive = ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING);
@@ -10228,19 +10276,28 @@
         });
 
         function connectWS() {
-            if (ws) { ws.close(); ws = null; }
+            wsStopHeartbeat();
+            clearTimeout(wsReconnectTimer);
+            wsReconnectTimer = null;
+            if (ws) { wsForget(ws); ws = null; }
             if (!currentGuild) return;
             const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
             var wsUrl = proto + '//' + location.host + '/ws?guild=' + currentGuild;
             if (authToken) wsUrl += '&token=' + encodeURIComponent(authToken);
             ws = new WebSocket(wsUrl);
             ws.onopen = function() {
+                wsStopHeartbeat();
+                wsPingTimer = setInterval(wsPing, WS_PING_MS);
                 refreshAll();
                 plRefreshAfterReconnect();
                 scheduleThemesReload();
                 likesRefreshSoon(); // "likes" messages may have been missed while the connection was down
             };
             ws.onmessage = function(e) {
+                // anything at all from the bot says the connection is alive
+                clearTimeout(wsPongTimer);
+                wsPongTimer = null;
+                if (e.data === 'pong') return;
                 try {
                     const data = JSON.parse(e.data);
                     // Themes belong to the whole server, not to one guild: re-fetch the list (a burst of changes is one fetch).
@@ -10276,10 +10333,15 @@
                     refreshAll();
                 }
             };
+            // The bot or the network closed it: try again in a moment. A close the page asks for (another server, a
+            // silent socket) takes this handler off first, so it can't start a reconnect loop.
             ws.onclose = function() {
-                setTimeout(function() {
+                wsStopHeartbeat();
+                clearTimeout(wsReconnectTimer);
+                wsReconnectTimer = setTimeout(function() {
+                    wsReconnectTimer = null;
                     if (currentGuild) connectWS();
-                }, 3000);
+                }, WS_RECONNECT_MS);
             };
         }
 
@@ -14810,8 +14872,12 @@
         loadCustomThemes();
         loadGuilds();
         document.addEventListener('visibilitychange', function() {
-            if (document.visibilityState === 'visible') loadGuilds();
+            if (document.visibilityState === 'visible') {
+                wsCatchUp(); // the live updates first: a dead socket is replaced, a live one checked
+                loadGuilds();
+            }
         });
+        window.addEventListener('online', wsCatchUp);
         setInterval(loadGuilds, 60000);
     </script>
 </body>

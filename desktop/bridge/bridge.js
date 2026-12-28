@@ -14,12 +14,16 @@
   var LIKES_DEBOUNCE_MS = 300;
   var BACKOFF_START_MS = 1000;
   var BACKOFF_MAX_MS = 30000;
+  var PING_MS = 25000;
+  var PONG_WAIT_MS = 10000;
 
   var snap = { connected: false, signedIn: true, me: null, guild: null, nowPlaying: null, nowPlayingAt: 0, queue: null };
   var guildId = '';
   var ws = null;
   var backoff = BACKOFF_START_MS;
   var reconnectTimer = null;
+  var pingTimer = null;
+  var pongTimer = null;
   var lastPlayAt = 0;
 
   function invoke(cmd, args) {
@@ -136,9 +140,49 @@
     backoff = Math.min(backoff * 2, BACKOFF_MAX_MS);
   }
 
+  /*
+   * The connection heals itself. While it is open the bridge pings the bot every PING_MS, and a socket that hears
+   * nothing at all in the PONG_WAIT_MS after a ping is taken for dead: the app is told, and a new socket replaces it at
+   * once. A connection that dies without a close (a network blip, the PC asleep, half-open TCP) would otherwise look
+   * open for good, and the mini-player would stop moving.
+   */
+  function stopHeartbeat() {
+    clearInterval(pingTimer);
+    pingTimer = null;
+    clearTimeout(pongTimer);
+    pongTimer = null;
+  }
+
+  function ping() {
+    if (!ws || ws.readyState !== WebSocket.OPEN) return;
+    try { ws.send('ping'); } catch (e) { /* the wait below decides */ }
+    if (pongTimer) return; // already waiting for an answer: that wait stands
+    pongTimer = setTimeout(function () {
+      pongTimer = null;
+      snap.connected = false;
+      reportState();
+      connect();
+    }, PONG_WAIT_MS);
+  }
+
+  /** Back online, or the panel back in view: a socket that isn't open is replaced now; an open one is checked, and the state read again. */
+  function catchUp() {
+    if (!ws || ws.readyState !== WebSocket.OPEN) { connect(); return; }
+    ping();
+    refresh();
+  }
+
   function connect() {
     clearTimeout(reconnectTimer);
-    if (ws) { ws.onclose = null; try { ws.close(); } catch (e) { /* already closed */ } ws = null; }
+    stopHeartbeat();
+    if (ws) {
+      // let go of it first, so nothing it still does (opening late, a last message, its close) counts
+      ws.onopen = null;
+      ws.onmessage = null;
+      ws.onclose = null;
+      try { ws.close(); } catch (e) { /* already closed */ }
+      ws = null;
+    }
     guildId = selectedGuild();
     snap.guild = guildId ? { id: guildId, name: guildName(guildId) } : null;
     snap.nowPlaying = null;
@@ -150,9 +194,14 @@
     ws.onopen = function () {
       backoff = BACKOFF_START_MS;
       snap.connected = true;
+      stopHeartbeat();
+      pingTimer = setInterval(ping, PING_MS);
       refresh();
     };
     ws.onmessage = function (event) {
+      // anything at all from the bot says the connection is alive; parseWsMessage drops a pong, so this comes first
+      clearTimeout(pongTimer);
+      pongTimer = null;
       var msg = core.parseWsMessage(event.data, guildId);
       if (!msg) return;
       if (msg.type === 'error') {
@@ -165,6 +214,7 @@
       else if (msg.type === 'likes') reportLikesChanged(msg.data);
     };
     ws.onclose = function (event) {
+      stopHeartbeat();
       snap.connected = false;
       if (event.code === 4401) snap.signedIn = false;
       reportState();
@@ -243,6 +293,9 @@
     // Same-document localStorage writes fire no 'storage' event, so watch the selection directly.
     setInterval(function () { if (selectedGuild() !== guildId) connect(); }, GUILD_POLL_MS);
     setInterval(function () { reportState(); reportTheme(); }, HEARTBEAT_MS);
+    // Back online, or the panel back in view (after the PC slept, say): check the connection now, not at the next ping.
+    window.addEventListener('online', catchUp);
+    document.addEventListener('visibilitychange', function () { if (document.visibilityState === 'visible') catchUp(); });
   }
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start);

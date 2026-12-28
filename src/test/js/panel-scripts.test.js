@@ -749,3 +749,329 @@ test('thePanelLoadsThePiecesListOnceAndAgainAfterAFailure', async () => {
   const wait = load.indexOf('await waitForThemePieces(pieces)');
   assert.ok(wait >= 0 && wait < load.indexOf('customThemes.list ='), 'pieces (or a short wait for them) before the list is used');
 });
+
+// ---- Live updates: the panel's WebSocket heals itself ----
+
+/* A clock the test moves by hand: what setTimeout and setInterval were given runs when advance() gets to it. */
+function handClock() {
+  let now = 0;
+  let nextId = 1;
+  const pending = new Map();
+  const add = (fn, ms, every) => {
+    const id = nextId++;
+    const wait = Math.max(0, ms || 0);
+    pending.set(id, { at: now + wait, fn: fn, every: every ? Math.max(1, wait) : 0 });
+    return id;
+  };
+  const clear = (id) => { pending.delete(id); };
+  return {
+    setTimeout: (fn, ms) => add(fn, ms, false),
+    setInterval: (fn, ms) => add(fn, ms, true),
+    clearTimeout: clear,
+    clearInterval: clear,
+    /** Runs what is due in the next ms, in time order. */
+    advance(ms) {
+      const end = now + ms;
+      for (;;) {
+        let next = null;
+        for (const entry of pending) {
+          if (entry[1].at <= end && (next === null || entry[1].at < next[1].at)) next = entry;
+        }
+        if (next === null) break;
+        const [id, timer] = next;
+        now = timer.at;
+        if (timer.every) timer.at += timer.every;
+        else pending.delete(id);
+        timer.fn();
+      }
+      now = end;
+    }
+  };
+}
+
+/* The source of a listener the panel adds: from `start` to the "});" that closes it. */
+function panelListener(start) {
+  const text = PANEL.replace(/\r/g, '');
+  const at = text.indexOf(start);
+  assert.ok(at >= 0, start + ' not found');
+  let depth = 0;
+  for (let i = text.indexOf('{', at); i < text.length; i++) {
+    if (text[i] === '{') depth++;
+    else if (text[i] === '}' && --depth === 0) return text.slice(at, i + 1) + ');';
+  }
+  throw new Error(start + ' never closes');
+}
+
+/*
+ * The panel's live connection (ensureWebSocket, connectWS and its ws* helpers) against a fake page with server 100
+ * picked. WebSocket is a fake that records what the page does with it; the clock moves by hand, and as it moves the
+ * browser finishes the closes the page asked for (their onclose runs, if the page left one on).
+ */
+function livePage() {
+  const clock = handClock();
+  const sockets = [];
+  const closing = [];
+  const calls = { refreshAll: 0, loadGuilds: 0, renderNowPlaying: 0 };
+  const listeners = {};
+  class FakeSocket {
+    constructor(url) {
+      this.url = url;
+      this.readyState = FakeSocket.CONNECTING;
+      this.sent = [];
+      this.closeCalls = 0;
+      this.answersPings = false;
+      sockets.push(this);
+    }
+    send(text) {
+      if (this.readyState === FakeSocket.CONNECTING) throw new Error('InvalidStateError');
+      if (this.readyState !== FakeSocket.OPEN) return;
+      this.sent.push(text);
+      if (text === 'ping' && this.answersPings) clock.setTimeout(() => this.hear('pong'), 50);
+    }
+    close() {
+      this.closeCalls++;
+      if (this.readyState === FakeSocket.CONNECTING || this.readyState === FakeSocket.OPEN) {
+        this.readyState = FakeSocket.CLOSING;
+        closing.push(this);
+      }
+    }
+    /** The bot sends something; a socket that is closing hears nothing. */
+    hear(data) {
+      if (this.readyState === FakeSocket.OPEN && this.onmessage) this.onmessage({ data: data });
+    }
+  }
+  Object.assign(FakeSocket, { CONNECTING: 0, OPEN: 1, CLOSING: 2, CLOSED: 3 });
+  function finishCloses() {
+    closing.splice(0).forEach((s) => {
+      s.readyState = FakeSocket.CLOSED;
+      if (s.onclose) s.onclose({ code: 1005, reason: '' });
+    });
+  }
+  const context = vm.createContext({
+    WebSocket: FakeSocket,
+    location: { protocol: 'https:', host: 'bot.example' },
+    encodeURIComponent: encodeURIComponent,
+    JSON: JSON,
+    document: { visibilityState: 'visible', addEventListener: (type, fn) => { listeners[type] = fn; } },
+    window: { addEventListener: (type, fn) => { listeners[type] = fn; } },
+    currentGuild: '100',
+    ws: null,
+    lastWsGuildId: '',
+    authToken: '',
+    wsPingTimer: null,
+    wsPongTimer: null,
+    wsReconnectTimer: null,
+    setTimeout: clock.setTimeout,
+    clearTimeout: clock.clearTimeout,
+    setInterval: clock.setInterval,
+    clearInterval: clock.clearInterval,
+    refreshAll: () => { calls.refreshAll++; },
+    loadGuilds: () => { calls.loadGuilds++; },
+    plRefreshAfterReconnect: () => {},
+    scheduleThemesReload: () => {},
+    likesRefreshSoon: () => {},
+    renderNowPlaying: () => { calls.renderNowPlaying++; },
+    renderQueue: () => {},
+    renderHistory: () => {},
+    renderFrequent: () => {},
+    plOnPlaylistsMessage: () => {},
+    plOnImportMessage: () => {},
+    plOnLikesMessage: () => {},
+    searchResults: { innerHTML: '' },
+    escHtml: (s) => s
+  });
+  const text = PANEL.replace(/\r/g, '');
+  (text.match(/^\s*var WS_[A-Z_]+_MS = \d+;$/gm) || []).forEach((line) => vm.runInContext(line, context));
+  // the panel names its WebSocket helpers ws*
+  const helpers = Array.from(text.matchAll(/function (ws[A-Z]\w*)\(/g), (m) => m[1]);
+  ['ensureWebSocket', 'connectWS'].concat(helpers).forEach((name) => vm.runInContext(panelFunction(name), context));
+  return {
+    context: context,
+    sockets: sockets,
+    calls: calls,
+    listeners: listeners,
+    run: (code) => vm.runInContext(code, context),
+    /** The page connects, as loadGuilds does once it knows the server. */
+    connect: () => vm.runInContext('ensureWebSocket()', context),
+    /** The socket opens. */
+    open(sock) {
+      sock.readyState = FakeSocket.OPEN;
+      if (sock.onopen) sock.onopen({});
+    },
+    /** The bot or the network closes the socket (not the page). */
+    drop(sock) {
+      sock.readyState = FakeSocket.CLOSED;
+      if (sock.onclose) sock.onclose({ code: 1006, reason: '' });
+    },
+    advance(ms) {
+      let left = ms;
+      while (left > 0) {
+        finishCloses();
+        const step = Math.min(100, left);
+        clock.advance(step);
+        left -= step;
+      }
+      finishCloses();
+    }
+  };
+}
+
+const PLAYER_MESSAGE = JSON.stringify({ type: 'player', guildId: '100', data: { playing: true } });
+
+test('aSilentSocketIsReplaced', () => {
+  // the connection dies without a close (a network blip, the PC asleep, the bot dropping it): the page pings it, hears
+  // nothing back and replaces it at once, which catches the page up; no 3 s reconnect loop follows
+  const page = livePage();
+  page.connect();
+  const first = page.sockets[0];
+  assert.equal(first.url, 'wss://bot.example/ws?guild=100');
+  page.open(first);
+  assert.equal(page.calls.refreshAll, 1, 'the page catches up when it connects');
+  page.advance(24999);
+  assert.deepEqual(first.sent, [], 'no ping before 25 s');
+  page.advance(1);
+  assert.deepEqual(first.sent, ['ping'], 'a ping every 25 s while it is open');
+  page.advance(9999);
+  assert.equal(page.sockets.length, 1, 'it has 10 s to answer');
+  page.advance(1);
+  assert.equal(page.sockets.length, 2, 'then a new socket, at once');
+  assert.equal(page.sockets[1].url, 'wss://bot.example/ws?guild=100');
+  assert.equal(first.closeCalls, 1, 'the silent one is closed');
+  assert.equal(first.onclose, null, 'after its handlers are taken off, so its close schedules nothing');
+  assert.equal(first.onmessage, null);
+  const second = page.sockets[1];
+  page.open(second);
+  assert.equal(page.calls.refreshAll, 2, 'the new one catches the page up');
+  second.answersPings = true;
+  page.advance(60000);
+  assert.equal(page.sockets.length, 2, 'no reconnect loop');
+  assert.deepEqual(first.sent, ['ping'], "the old socket's heartbeat stopped with it");
+  assert.deepEqual(second.sent, ['ping', 'ping'], 'the new one has its own, every 25 s');
+  assert.equal(second.closeCalls, 0);
+  assert.equal(page.context.WS_PING_MS, 25000);
+  assert.equal(page.context.WS_PONG_WAIT_MS, 10000);
+});
+
+test('anyMessageKeepsTheSocket', () => {
+  const page = livePage();
+  page.connect();
+  const sock = page.sockets[0];
+  page.open(sock);
+  page.advance(25000);
+  assert.deepEqual(sock.sent, ['ping']);
+  page.advance(2000);
+  sock.hear('pong');
+  assert.equal(page.calls.refreshAll, 1, 'a pong is no news: nothing is fetched again');
+  page.advance(23000);
+  assert.deepEqual(sock.sent, ['ping', 'ping'], 'the next ping, at 50 s');
+  page.advance(3000);
+  sock.hear(PLAYER_MESSAGE);
+  assert.equal(page.calls.renderNowPlaying, 1, 'an update is shown as before');
+  page.advance(21000);
+  assert.equal(page.sockets.length, 1, 'an update counts as an answer too');
+  assert.equal(sock.closeCalls, 0);
+  sock.answersPings = true;
+  page.advance(100000);
+  assert.equal(page.sockets.length, 1);
+  assert.equal(sock.closeCalls, 0);
+  assert.equal(page.calls.refreshAll, 1, 'pongs are never news');
+});
+
+test('switchingServerDoesNotLoop', () => {
+  // picking another server closes the old socket on purpose: its close must not schedule a reconnect, or every new
+  // socket is replaced 3 s later, for good (each one's close scheduling the next)
+  const page = livePage();
+  page.connect();
+  page.open(page.sockets[0]);
+  page.context.currentGuild = '200'; // what the server picker does
+  page.context.lastWsGuildId = '';
+  page.connect();
+  assert.equal(page.sockets.length, 2);
+  assert.equal(page.sockets[1].url, 'wss://bot.example/ws?guild=200');
+  assert.equal(page.sockets[0].closeCalls, 1, 'the old server\'s socket is closed');
+  page.open(page.sockets[1]);
+  page.sockets[1].answersPings = true;
+  page.advance(30000);
+  assert.equal(page.sockets.length, 2, 'the old socket and the new one, no more');
+  assert.equal(page.sockets[1].closeCalls, 0);
+
+  // a switch while a reconnect waits: one new socket, not one now and another when the wait ends
+  const waiting = livePage();
+  waiting.connect();
+  waiting.open(waiting.sockets[0]);
+  waiting.drop(waiting.sockets[0]);
+  waiting.context.currentGuild = '200';
+  waiting.context.lastWsGuildId = '';
+  waiting.connect();
+  assert.equal(waiting.sockets.length, 2);
+  waiting.open(waiting.sockets[1]);
+  waiting.sockets[1].answersPings = true;
+  waiting.advance(30000);
+  assert.equal(waiting.sockets.length, 2, 'the waiting reconnect was called off');
+});
+
+test('aSocketTheBotClosesComesBackAfterThreeSeconds', () => {
+  // a close the page did not ask for reconnects after 3 s, as before
+  const page = livePage();
+  page.connect();
+  const sock = page.sockets[0];
+  page.open(sock);
+  page.advance(1000);
+  page.drop(sock);
+  page.advance(2999);
+  assert.equal(page.sockets.length, 1);
+  page.advance(1);
+  assert.equal(page.sockets.length, 2, 'again after 3 s');
+  page.open(page.sockets[1]);
+  page.sockets[1].answersPings = true;
+  page.advance(60000);
+  assert.equal(page.sockets.length, 2);
+  assert.deepEqual(sock.sent, [], 'its heartbeat stopped when it closed');
+});
+
+test('comingBackIntoViewCatchesUp', () => {
+  // the page comes back into view, or the network comes back: an open socket is checked at once and the page fetches
+  // what it may have missed; a socket that isn't open is replaced now, not 25 + 10 s later
+  const page = livePage();
+  page.run(panelListener("document.addEventListener('visibilitychange'"));
+  const online = PANEL.replace(/\r/g, '').match(/window\.addEventListener\('online', [^;]*\);/);
+  assert.ok(online, 'the page listens for the browser coming back online');
+  page.run(online[0]);
+  page.connect();
+  const sock = page.sockets[0];
+  page.open(sock);
+  page.advance(5000);
+  page.context.document.visibilityState = 'hidden';
+  page.listeners.visibilitychange();
+  assert.deepEqual(sock.sent, [], 'going out of view does nothing');
+  page.context.document.visibilityState = 'visible';
+  page.listeners.visibilitychange();
+  assert.deepEqual(sock.sent, ['ping'], 'back in view: a ping right away');
+  assert.equal(page.calls.refreshAll, 2, 'and the view catches up');
+  assert.equal(page.calls.loadGuilds, 1, 'the server list is read again, as before');
+  page.advance(10000);
+  assert.equal(page.sockets.length, 2, 'the same 10 s rule: no answer, a new socket');
+
+  // back online with an open socket: the same check
+  const second = page.sockets[1];
+  page.open(second);
+  page.listeners.online();
+  assert.deepEqual(second.sent, ['ping']);
+  assert.equal(page.calls.refreshAll, 4);
+  second.hear('pong');
+  page.advance(10000);
+  assert.equal(page.sockets.length, 2, 'it answered');
+
+  // not open (closed, its 3 s reconnect still waiting): a new socket now, and the waiting reconnect makes no other
+  page.drop(second);
+  page.listeners.online();
+  assert.equal(page.sockets.length, 3, 'at once');
+  page.open(page.sockets[2]);
+  page.sockets[2].answersPings = true;
+  page.advance(3000);
+  assert.equal(page.sockets.length, 3, 'the 3 s reconnect was called off');
+  page.context.document.visibilityState = 'visible';
+  page.drop(page.sockets[2]);
+  page.listeners.visibilitychange();
+  assert.equal(page.sockets.length, 4, 'back in view with a closed socket: a new one at once');
+});
