@@ -282,7 +282,7 @@ public class LiveUpdatesTest
     }
 
     /** A Jetty session whose remote records the sends and the closes, and keeps each async send's callback. */
-    private static Session fakeSession(List<String> calls, List<WriteCallback> callbacks)
+    static Session fakeSession(List<String> calls, List<WriteCallback> callbacks)
     {
         RemoteEndpoint remote = (RemoteEndpoint) Proxy.newProxyInstance(LiveUpdatesTest.class.getClassLoader(),
                 new Class<?>[]{RemoteEndpoint.class}, (proxy, method, args) ->
@@ -342,6 +342,47 @@ public class LiveUpdatesTest
         assertEquals(Map.of(), logins);
         assertEquals(List.of("Live updates: delivery to Fred (server 100) failed, closing the connection: "
                 + "java.io.IOException: Connection reset"), lines(Level.WARN));
+    }
+
+    @Test
+    public void aReplyGoesToThatSocketOnly()
+    {
+        live.reply("bob", later("pong"));
+
+        assertEquals(List.of("pong@100"), received.get("bob"));
+        assertEquals(List.of("bob"), new ArrayList<>(received.keySet()));
+        assertEquals(List.of(), closed);
+    }
+
+    @Test
+    public void aReplyThatFailsLaterDropsTheSocketExactlyOnceLikeABroadcast()
+    {
+        // the pongs and a broadcast are queued on bob's connection when it breaks: one drop for all of them
+        live.reply("bob", later("pong", "bob"));
+        live.deliver("100"::equals, later("player", "bob"));
+        live.reply("bob", later("pong", "bob"));
+        assertEquals(3, pending.get("bob").size());
+        assertEquals(List.of(), closed);
+
+        pending.get("bob").forEach(failed -> failed.accept(new ClosedChannelException()));
+
+        assertEquals(List.of("bob 1011 Delivery failed"), closed);
+        assertFalse(clients.containsKey("bob"));
+        assertFalse(sessions.containsKey("bob"));
+        assertEquals(List.of("Live updates: delivery to Bob (server 100) failed, closing the connection: "
+                + "java.nio.channels.ClosedChannelException"), lines(Level.WARN));
+    }
+
+    @Test
+    public void aReplyWhoseSendThrowsDropsTheSocket()
+    {
+        live.reply("bob", sender("pong", "bob"));
+
+        assertEquals(List.of("bob 1011 Delivery failed"), closed);
+        assertFalse(clients.containsKey("bob"));
+        assertEquals(List.of("Live updates: delivery to Bob (server 100) failed, closing the connection: "
+                + "java.io.IOException: Broken pipe"), lines(Level.WARN));
+        assertEquals(Map.of("alice", "100", "carol", "100", "dave", "200"), clients);
     }
 
     @Test

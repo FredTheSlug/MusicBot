@@ -45,6 +45,7 @@ public class WebSessionRestartTest
     public TemporaryFolder tmp = new TemporaryFolder();
 
     private Path file;
+    private WebServer web;
     private Javalin app;
 
     @Before
@@ -55,10 +56,9 @@ public class WebSessionRestartTest
         beforeRestart.load();
         beforeRestart.put(ID, new AuthSession(System.currentTimeMillis(), 42L, "Fred", "0", "", Set.of(111L)));
 
-        // the restart: a fresh store from the same file, as WebServer.start() loads it
-        SessionStore afterRestart = new SessionStore(file, Clock.systemUTC());
-        afterRestart.load();
-        WebServer web = new WebServer(null, afterRestart);
+        // the restart: a fresh store from the same file, loaded as WebServer.start() loads it
+        web = new WebServer(null, new SessionStore(file, Clock.systemUTC()));
+        web.startSessions();
         app = Javalin.create();
         app.before("/api/*", web::authMiddleware);
         app.get("/api/probe", ctx -> ctx.result("ok"));
@@ -70,6 +70,7 @@ public class WebSessionRestartTest
     public void stopServer()
     {
         app.stop();
+        web.stopSessions();
     }
 
     private HttpResponse<String> send(HttpRequest.Builder request) throws Exception

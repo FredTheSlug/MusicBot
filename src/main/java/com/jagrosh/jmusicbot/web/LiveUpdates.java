@@ -92,17 +92,32 @@ final class LiveUpdates<C>
     {
         clients.forEach((client, guildId) ->
         {
-            if (!watches.test(guildId))
-                return;
-            try
-            {
-                send.send(client, guildId, cause -> drop(client, guildId, cause));
-            }
-            catch (Exception e)
-            {
-                drop(client, guildId, e);
-            }
+            if (watches.test(guildId))
+                sendOne(client, guildId, send);
         });
+    }
+
+    /**
+     * Starts one message to one connection (the answer to its ping) without waiting, as {@link #deliver} does: a send
+     * that throws, or a write that fails later, drops the connection the same way, once, whatever else of its fails too.
+     * A connection that watches no server is not one deliver sends to either; a failure there is left to Jetty, whose
+     * pings close a dead connection.
+     */
+    void reply(C client, Send<C> send)
+    {
+        sendOne(client, clients.get(client), send);
+    }
+
+    private void sendOne(C client, String guildId, Send<C> send)
+    {
+        try
+        {
+            send.send(client, guildId, cause -> drop(client, guildId, cause));
+        }
+        catch (Exception e)
+        {
+            drop(client, guildId, e);
+        }
     }
 
     /**

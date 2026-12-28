@@ -1023,11 +1023,13 @@ test('aSocketTheBotClosesComesBackAfterThreeSeconds', () => {
   assert.equal(page.sockets.length, 1);
   page.advance(1);
   assert.equal(page.sockets.length, 2, 'again after 3 s');
-  page.open(page.sockets[1]);
-  page.sockets[1].answersPings = true;
+  const second = page.sockets[1];
+  page.open(second);
+  second.answersPings = true;
   page.advance(60000);
   assert.equal(page.sockets.length, 2);
-  assert.deepEqual(sock.sent, [], 'its heartbeat stopped when it closed');
+  // a heartbeat left running pings through the page's socket, which is now the new one: it would get two pings per 25 s
+  assert.deepEqual(second.sent, ['ping', 'ping'], "the closed socket's heartbeat stopped: only the new one's, every 25 s");
 });
 
 test('comingBackIntoViewCatchesUp', () => {

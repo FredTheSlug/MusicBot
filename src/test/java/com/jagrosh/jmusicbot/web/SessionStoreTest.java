@@ -210,19 +210,23 @@ public class SessionStoreTest
         assertTrue("a missing file is not a problem", warnings().isEmpty());
     }
 
+    /** One saved session as the file holds it. */
+    private static String entry(String id, String userId, String name) throws Exception
+    {
+        return "{\"hash\":\"" + sha256Hex(id) + "\",\"discordUserId\":\"" + userId + "\",\"displayName\":\"" + name
+                + "\",\"discriminator\":\"0\",\"avatarUrl\":\"\",\"oauthGuildIds\":[\"111\"],\"lastUsedMs\":" + NOW + "}";
+    }
+
     @Test
     public void aCorruptFileStartsEmptyAndIsKept() throws Exception
     {
-        String valid = "{\"hash\":\"" + sha256Hex(ID) + "\",\"discordUserId\":\"42\",\"displayName\":\"Fred\","
-                + "\"discriminator\":\"0\",\"avatarUrl\":\"\",\"oauthGuildIds\":[\"111\"],\"lastUsedMs\":" + NOW + "}";
         List<String> corrupt = Arrays.asList(
                 "{not json",
                 "",
                 "[]",
-                "{\"format\":2,\"sessions\":[]}",
+                "{\"format\":2,\"sessions\":[" + entry(ID, "42", "Fred") + "]}",
                 "{\"format\":1}",
-                "{\"format\":1,\"sessions\":[" + valid + ",{\"hash\":\"zz\"}]}",
-                "{\"format\":1,\"sessions\":[" + valid.replace("\"42\"", "\"forty-two\"") + "]}");
+                "{\"format\":1,\"sessions\":{}}");
         for (String content : corrupt)
         {
             Files.deleteIfExists(dir.resolve(SessionStore.FILE_NAME + ".bad"));
@@ -237,6 +241,53 @@ public class SessionStoreTest
                     Files.readAllBytes(dir.resolve(SessionStore.FILE_NAME + ".bad")));
             assertEquals(content, 1, warnings().size());
         }
+    }
+
+    @Test
+    public void aBadEntryIsSkippedAndTheRestKept() throws Exception
+    {
+        String third = "0b1c2d3e-4f50-4a6b-8c7d-9e0f1a2b3c4d";
+        String secret = "SecretName";
+        List<String> bad = Arrays.asList(
+                "{\"hash\":\"zz\",\"displayName\":\"" + secret + "\"}",      // not a hash, and incomplete
+                entry(third, "forty-two", secret),                              // not a user id
+                "17",                                                           // not a session at all
+                entry(third, "44", secret).replace(",\"lastUsedMs\":" + NOW, "")); // no last use
+        Files.write(file, ("{\"format\":1,\"sessions\":[" + entry(ID, "42", "Fred") + "," + String.join(",", bad) + ","
+                + entry(OTHER_ID, "43", "Pal") + "]}").getBytes(StandardCharsets.UTF_8));
+
+        SessionStore store = restarted();
+
+        assertNotNull("a good session was lost with the bad ones", store.find(ID));
+        assertNotNull("a good session was lost with the bad ones", store.find(OTHER_ID));
+        assertNull(store.find(third));
+        assertTrue("a file with good sessions in it was set aside", Files.exists(file));
+        assertFalse(Files.exists(dir.resolve(SessionStore.FILE_NAME + ".bad")));
+        List<ILoggingEvent> warned = warnings();
+        assertEquals("one warning for all the bad entries", 1, warned.size());
+        String line = warned.get(0).getFormattedMessage();
+        assertTrue(line, line.startsWith("Skipped 4 unreadable web sign-in(s) in "));
+        assertFalse("the warning quotes an entry", line.contains(secret));
+        assertFalse("the warning quotes an entry", line.contains(sha256Hex(third)));
+    }
+
+    @Test
+    public void leftoverTempFilesAreDeletedOnLoad() throws Exception
+    {
+        SessionStore before = new SessionStore(file, clock);
+        before.load();
+        before.put(ID, session(NOW, 42L, "Fred", Set.of(111L)));
+        // a save the bot didn't finish (it stopped mid-save)
+        Files.write(dir.resolve(SessionStore.FILE_NAME + ".4417726385.tmp"), "{\"format\":1,\"sess".getBytes(StandardCharsets.UTF_8));
+        Files.write(dir.resolve(SessionStore.FILE_NAME + ".12.tmp"), new byte[0]);
+        // not the store's
+        Files.write(dir.resolve("other.tmp"), new byte[0]);
+        Files.write(dir.resolve(SessionStore.FILE_NAME + ".bad"), "{not json".getBytes(StandardCharsets.UTF_8));
+
+        SessionStore store = restarted();
+
+        assertEquals(List.of("other.tmp", SessionStore.FILE_NAME, SessionStore.FILE_NAME + ".bad"), filesInDir());
+        assertNotNull(store.find(ID));
     }
 
     @Test

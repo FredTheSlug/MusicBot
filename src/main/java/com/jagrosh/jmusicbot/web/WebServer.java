@@ -84,6 +84,7 @@ import java.util.function.Consumer;
 import java.util.function.Supplier;
 
 import io.javalin.websocket.WsContext;
+import io.javalin.websocket.WsMessageContext;
 import org.json.JSONObject;
 
 public class WebServer
@@ -96,7 +97,8 @@ public class WebServer
     private final Bot bot;
     private final Gson gson = new Gson();
     private Javalin app;
-    private final Map<WsContext, String> wsClients = new ConcurrentHashMap<>();
+    /** Live-update connection -> the server it watches. Not private: the tests put stand-in connections in it. */
+    final Map<WsContext, String> wsClients = new ConcurrentHashMap<>();
     private final Map<WsContext, AuthSession> wsSessions = new ConcurrentHashMap<>();
     /** Who each live-update connection is and the server it watches, for the log; from its connect to its close. */
     private final Map<WsContext, WsPeer> wsPeers = new ConcurrentHashMap<>();
@@ -104,6 +106,8 @@ public class WebServer
             ctx -> whoOf(wsSessions.get(ctx)), (ctx, code, reason) -> ctx.closeSession(code, reason));
     /** The web sign-ins, kept in web-sessions.json so a restart doesn't sign everyone out. */
     private final SessionStore sessions;
+    /** The sign-ins' save at the JVM's exit (see {@link #startSessions}); null while stopped. */
+    private volatile Thread sessionsSaveOnExit;
     private final Map<String, Long> oauthPendingStates = new ConcurrentHashMap<>();
     private volatile ScheduledFuture<?> sessionCleanupTask;
     private volatile ExecutorService playlistImportPool;
@@ -169,7 +173,7 @@ public class WebServer
     public void start()
     {
         // before the first request: sign-ins from before a restart are good at once
-        sessions.load();
+        startSessions();
         int port = bot.getConfig().getWebPort();
         app = Javalin.create(config ->
         {
@@ -218,18 +222,7 @@ public class WebServer
                 if (peer != null)
                     LiveUpdates.closed(peer.who, peer.guildId, ctx.status(), ctx.reason());
             });
-            ws.onMessage(ctx ->
-            {
-                String msg = ctx.message();
-                if ("ping".equals(msg))
-                {
-                    ctx.send("pong");
-                }
-                else if (msg != null && msg.startsWith("guild:"))
-                {
-                    subscribeWs(ctx, msg.substring("guild:".length()));
-                }
-            });
+            ws.onMessage(this::onWsMessage);
         });
 
         app.get("/api/me", this::handleMe);
@@ -293,12 +286,52 @@ public class WebServer
             app = null;
         }
         // after the server has stopped, so no request touches a session after the save
-        sessions.saveIfDirty();
+        stopSessions();
         if (playlistImportPool != null)
         {
             playlistImportPool.shutdownNow();
             playlistImportPool = null;
         }
+    }
+
+    /** Loads the saved sign-ins, and saves them again when the JVM exits; start() calls it before the first request. */
+    void startSessions()
+    {
+        sessions.load();
+        // a systemd stop or restart is a SIGTERM, which may never reach stop(): without this the last-use times since
+        // the hourly save would be lost
+        Thread hook = new Thread(sessions::saveIfDirty, "web-sessions-save");
+        Runtime.getRuntime().addShutdownHook(hook);
+        sessionsSaveOnExit = hook;
+    }
+
+    /**
+     * Saves the sign-ins' last-use times and takes the exit save off again; stop() calls it once the server has stopped.
+     * While the JVM is already exiting (JDA's shutdown hook ends in Bot.shutdown()) the exit save can't be taken off and
+     * runs too, which is harmless: the saves take turns, and the second writes only what changed since, if anything.
+     */
+    void stopSessions()
+    {
+        Thread hook = sessionsSaveOnExit;
+        sessionsSaveOnExit = null;
+        if (hook != null)
+        {
+            try
+            {
+                Runtime.getRuntime().removeShutdownHook(hook);
+            }
+            catch (IllegalStateException exiting)
+            {
+                // the JVM is exiting: the hook runs as well
+            }
+        }
+        sessions.saveIfDirty();
+    }
+
+    /** The save registered for the JVM's exit; null while the server is stopped. */
+    Thread sessionsSaveOnExit()
+    {
+        return sessionsSaveOnExit;
     }
 
     /**
@@ -413,14 +446,31 @@ public class WebServer
      */
     public void broadcastAll(String type, Object data)
     {
-        liveUpdates.deliver(guildId -> true,
-                (ctx, guildId, failed) -> LiveUpdates.sendText(ctx.session, broadcastMessage(type, guildId, data), failed));
+        // Each server's text is built before any send: a message that can't be built is the bot's own mistake and goes
+        // to nobody. Built in the send step, its exception would count as a failed delivery and close every panel.
+        // A panel that starts watching another server meanwhile misses this one message.
+        Map<String, String> texts = new HashMap<>();
+        try
+        {
+            for (String guildId : new HashSet<>(wsClients.values()))
+                texts.put(guildId, broadcastMessage(type, guildId, data));
+        }
+        catch (RuntimeException e)
+        {
+            log.warn("Live updates: the {} message could not be built, so it went to nobody", type, e);
+            return;
+        }
+        liveUpdates.deliver(texts::containsKey,
+                (ctx, guildId, failed) -> LiveUpdates.sendText(ctx.session, texts.get(guildId), failed));
     }
 
-    /** The WebSocket text for one client: {@code {"type", "guildId", "data"}}, where data is real JSON, not a string of it. */
+    /**
+     * The WebSocket text for one client: {@code {"type", "guildId", "data"}}, where data is real JSON, not a string of it.
+     * Throws when data can't be written as JSON (org.json's plain toString() would return null instead).
+     */
     static String broadcastMessage(String type, String guildId, Object data)
     {
-        return new JSONObject().put("type", type).put("guildId", guildId).put("data", JSONObject.wrap(data)).toString();
+        return new JSONObject().put("type", type).put("guildId", guildId).put("data", JSONObject.wrap(data)).toString(0);
     }
 
     /** Who is asking, for crediting playlist changes; null when web login is off or the request has no session. */
@@ -506,6 +556,21 @@ public class WebServer
         me.put("name", name);
         me.put("avatarUrl", avatarUrl);
         return me;
+    }
+
+    /** A panel's message on its live-update socket: "ping" (its heartbeat), or "guild:id" (it watches another server). */
+    void onWsMessage(WsMessageContext ctx)
+    {
+        String msg = ctx.message();
+        if ("ping".equals(msg))
+        {
+            // without waiting, as every other send: a pong that can't be written drops the connection like a broadcast
+            liveUpdates.reply(ctx, (c, guildId, failed) -> LiveUpdates.sendText(c.session, "pong", failed));
+        }
+        else if (msg != null && msg.startsWith("guild:"))
+        {
+            subscribeWs(ctx, msg.substring("guild:".length()));
+        }
     }
 
     private void subscribeWs(WsContext ctx, String guildId)

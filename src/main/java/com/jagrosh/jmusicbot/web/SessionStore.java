@@ -19,6 +19,7 @@ import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.DirectoryStream;
 import java.nio.file.Files;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
@@ -30,7 +31,6 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Clock;
 import java.util.EnumSet;
-import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
@@ -48,6 +48,9 @@ import org.slf4j.LoggerFactory;
  * {@code {"format":1,"sessions":[{"hash", "discordUserId", "displayName", "discriminator", "avatarUrl",
  * "oauthGuildIds", "lastUsedMs"}]}}, the ids as unsigned decimal strings.
  * <p>
+ * A session in the file that isn't whole is skipped and the others kept; a file that can't be read or isn't one of
+ * these is set aside as {@code web-sessions.json.bad} (see {@link #load}).
+ * <p>
  * A session id is never stored, in the file or in memory: each session is kept under the SHA-256 of its id (see
  * {@link #hash}), and the id a request presents is hashed to look it up. The file is replaced whole (a temp file next
  * to it, then an atomic move) and is readable by its owner only where the file system has POSIX permissions. Nothing
@@ -62,6 +65,7 @@ final class SessionStore
     /** A session ends 30 days after its last use. */
     static final long SESSION_TTL_MS = TimeUnit.DAYS.toMillis(30);
     private static final int FORMAT = 1;
+    private static final String TEMP_SUFFIX = ".tmp";
     private static final Pattern HASH = Pattern.compile("[0-9a-f]{64}");
     private static final char[] HEX = "0123456789abcdef".toCharArray();
     private static final Set<PosixFilePermission> OWNER_ONLY =
@@ -95,16 +99,21 @@ final class SessionStore
     }
 
     /**
-     * Reads the file, leaving out the sessions that have expired. A missing file is no sign-ins. A file that can't be
-     * read or doesn't parse is also no sign-ins, with one warning: it is moved aside to {@code web-sessions.json.bad}
+     * Reads the file, leaving out the sessions that have expired, after deleting the temp files of saves that never
+     * finished. A missing file is no sign-ins.
+     * <p>
+     * A session in it that isn't whole (a bad hash or id, a field missing) is skipped, and the others are kept; one
+     * warning gives how many, and nothing of what they hold. A file that can't be read, isn't JSON, or isn't format 1
+     * with a sessions array is no sign-ins, with one warning: it is moved aside to {@code web-sessions.json.bad}
      * (replacing an older one), so the next save doesn't overwrite it.
      */
     void load()
     {
-        Map<String, AuthSession> loaded;
+        deleteLeftoverTempFiles();
+        JSONArray list;
         try
         {
-            loaded = parse(new String(Files.readAllBytes(file), StandardCharsets.UTF_8));
+            list = sessionsIn(new String(Files.readAllBytes(file), StandardCharsets.UTF_8));
         }
         catch (NoSuchFileException e)
         {
@@ -117,13 +126,31 @@ final class SessionStore
             return;
         }
         long now = clock.millis();
-        for (Map.Entry<String, AuthSession> e : loaded.entrySet())
+        int skipped = 0;
+        for (int i = 0; i < list.length(); i++)
         {
-            if (now - e.getValue().lastUsedMs > SESSION_TTL_MS)
+            JSONObject o = list.optJSONObject(i); // null when it isn't an object
+            AuthSession s;
+            try
+            {
+                s = o == null ? null : parse(o);
+            }
+            catch (RuntimeException notWhole)
+            {
+                s = null;
+            }
+            if (s == null)
+            {
+                skipped++;
+                continue;
+            }
+            if (now - s.lastUsedMs > SESSION_TTL_MS)
                 dirty.set(true);
             else
-                sessions.put(e.getKey(), e.getValue());
+                sessions.put(o.getString("hash"), s);
         }
+        if (skipped > 0)
+            log.warn("Skipped {} unreadable web sign-in(s) in {}; kept the others", skipped, file);
         log.info("Loaded {} web sign-in(s) from {}", sessions.size(), file);
     }
 
@@ -213,28 +240,64 @@ final class SessionStore
         return new String(hex);
     }
 
-    /** The file's sessions by hash; throws when it isn't a format 1 file whose every session is whole. */
-    private static Map<String, AuthSession> parse(String text)
+    /** The file's list of sessions; throws when it isn't JSON, or not format 1 with a sessions array. */
+    private static JSONArray sessionsIn(String text)
     {
         JSONObject root = new JSONObject(text);
         if (root.getInt("format") != FORMAT)
             throw new IllegalArgumentException("unknown format");
-        JSONArray list = root.getJSONArray("sessions");
-        Map<String, AuthSession> out = new HashMap<>();
-        for (int i = 0; i < list.length(); i++)
+        return root.getJSONArray("sessions");
+    }
+
+    /** One saved session; throws when it isn't whole. */
+    private static AuthSession parse(JSONObject o)
+    {
+        if (!HASH.matcher(o.getString("hash")).matches())
+            throw new IllegalArgumentException("not a hash");
+        JSONArray guildList = o.getJSONArray("oauthGuildIds");
+        Set<Long> guilds = new HashSet<>();
+        for (int g = 0; g < guildList.length(); g++)
+            guilds.add(Long.parseUnsignedLong(guildList.getString(g)));
+        return new AuthSession(o.getLong("lastUsedMs"), Long.parseUnsignedLong(o.getString("discordUserId")),
+                o.getString("displayName"), o.getString("discriminator"), o.getString("avatarUrl"), guilds);
+    }
+
+    /** A save's temp file is named {@code web-sessions.json.<random>.tmp}. */
+    private String tempPrefix()
+    {
+        return file.getFileName() + ".";
+    }
+
+    /**
+     * Deletes the temp files of saves that never finished (the bot stopped mid-save); they hold the same as the file
+     * did. load() runs before this store's first save, so none of them is a save under way.
+     */
+    private void deleteLeftoverTempFiles()
+    {
+        String prefix = tempPrefix();
+        int deleted = 0;
+        try (DirectoryStream<Path> leftovers = Files.newDirectoryStream(file.getParent(), p ->
         {
-            JSONObject o = list.getJSONObject(i);
-            String hash = o.getString("hash");
-            if (!HASH.matcher(hash).matches())
-                throw new IllegalArgumentException("not a hash");
-            JSONArray guildList = o.getJSONArray("oauthGuildIds");
-            Set<Long> guilds = new HashSet<>();
-            for (int g = 0; g < guildList.length(); g++)
-                guilds.add(Long.parseUnsignedLong(guildList.getString(g)));
-            out.put(hash, new AuthSession(o.getLong("lastUsedMs"), Long.parseUnsignedLong(o.getString("discordUserId")),
-                    o.getString("displayName"), o.getString("discriminator"), o.getString("avatarUrl"), guilds));
+            String name = p.getFileName().toString();
+            return name.startsWith(prefix) && name.endsWith(TEMP_SUFFIX);
+        }))
+        {
+            for (Path leftover : leftovers)
+            {
+                if (Files.deleteIfExists(leftover))
+                    deleted++;
+            }
         }
-        return out;
+        catch (NoSuchFileException noFolder)
+        {
+            return;
+        }
+        catch (IOException | RuntimeException e)
+        {
+            log.warn("Could not delete the temp files of unfinished saves next to {}: {}", file, e.toString());
+        }
+        if (deleted > 0)
+            log.info("Deleted {} temp file(s) of unfinished saves next to {}", deleted, file);
     }
 
     private byte[] toJson()
@@ -271,9 +334,9 @@ final class SessionStore
         try
         {
             if (dir.getFileSystem().supportedFileAttributeViews().contains("posix"))
-                temp = Files.createTempFile(dir, FILE_NAME + ".", ".tmp", PosixFilePermissions.asFileAttribute(OWNER_ONLY));
+                temp = Files.createTempFile(dir, tempPrefix(), TEMP_SUFFIX, PosixFilePermissions.asFileAttribute(OWNER_ONLY));
             else
-                temp = Files.createTempFile(dir, FILE_NAME + ".", ".tmp");
+                temp = Files.createTempFile(dir, tempPrefix(), TEMP_SUFFIX);
             writer.write(temp, data);
             Files.move(temp, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
             return true;
