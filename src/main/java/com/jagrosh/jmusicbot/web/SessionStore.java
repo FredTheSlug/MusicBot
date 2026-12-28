@@ -21,7 +21,9 @@ import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.DirectoryStream;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.NoSuchFileException;
+import java.nio.file.OpenOption;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
@@ -65,6 +67,8 @@ final class SessionStore
     /** A session ends 30 days after its last use. */
     static final long SESSION_TTL_MS = TimeUnit.DAYS.toMillis(30);
     private static final int FORMAT = 1;
+    /** How far ahead of the bot's clock a saved last use may be (another clock, a little ahead) and still be read. */
+    private static final long LAST_USE_AHEAD_MAX_MS = TimeUnit.DAYS.toMillis(1);
     private static final String TEMP_SUFFIX = ".tmp";
     private static final Pattern HASH = Pattern.compile("[0-9a-f]{64}");
     private static final char[] HEX = "0123456789abcdef".toCharArray();
@@ -85,6 +89,11 @@ final class SessionStore
     /** Something changed since the last save: a sign-in, a sign-out, an expiry or a last-use time. */
     private final AtomicBoolean dirty = new AtomicBoolean();
     private final Object writeLock = new Object();
+    /**
+     * The file couldn't be read, nor moved aside to .bad: nothing is saved until the bot restarts, so it isn't
+     * overwritten. Sign-ins still work, in memory.
+     */
+    private volatile boolean savingOff;
 
     SessionStore(Path file, Clock clock)
     {
@@ -102,7 +111,8 @@ final class SessionStore
      * Reads the file, leaving out the sessions that have expired, after deleting the temp files of saves that never
      * finished. A missing file is no sign-ins.
      * <p>
-     * A session in it that isn't whole (a bad hash or id, a field missing) is skipped, and the others are kept; one
+     * A session in it that isn't whole (a bad hash or id, a field missing, a last use before 1970 or more than a day
+     * ahead) is skipped, and the others are kept; one
      * warning gives how many, and nothing of what they hold. A file that can't be read, isn't JSON, or isn't format 1
      * with a sessions array is no sign-ins, with one warning: it is moved aside to {@code web-sessions.json.bad}
      * (replacing an older one), so the next save doesn't overwrite it.
@@ -133,7 +143,7 @@ final class SessionStore
             AuthSession s;
             try
             {
-                s = o == null ? null : parse(o);
+                s = o == null ? null : parse(o, now);
             }
             catch (RuntimeException notWhole)
             {
@@ -202,12 +212,15 @@ final class SessionStore
             dirty.set(true);
     }
 
-    /** Writes the file when anything changed since the last save; a failed write is tried again by the next call. */
+    /**
+     * Writes the file when anything changed since the last save; a failed write is tried again by the next call. Does
+     * nothing while saving is off (see {@link #keepAside}).
+     */
     void saveIfDirty()
     {
         synchronized (writeLock)
         {
-            if (!dirty.getAndSet(false))
+            if (savingOff || !dirty.getAndSet(false))
                 return;
             if (!write(toJson()))
                 dirty.set(true);
@@ -249,16 +262,22 @@ final class SessionStore
         return root.getJSONArray("sessions");
     }
 
-    /** One saved session; throws when it isn't whole. */
-    private static AuthSession parse(JSONObject o)
+    /**
+     * One saved session; throws when it isn't whole, or its last use is before 1970 or more than a day ahead of now
+     * (a last use in the future would keep the session from ever expiring).
+     */
+    private static AuthSession parse(JSONObject o, long now)
     {
         if (!HASH.matcher(o.getString("hash")).matches())
             throw new IllegalArgumentException("not a hash");
+        long lastUsedMs = o.getLong("lastUsedMs");
+        if (lastUsedMs < 0 || lastUsedMs > now + LAST_USE_AHEAD_MAX_MS)
+            throw new IllegalArgumentException("last use out of range");
         JSONArray guildList = o.getJSONArray("oauthGuildIds");
         Set<Long> guilds = new HashSet<>();
         for (int g = 0; g < guildList.length(); g++)
             guilds.add(Long.parseUnsignedLong(guildList.getString(g)));
-        return new AuthSession(o.getLong("lastUsedMs"), Long.parseUnsignedLong(o.getString("discordUserId")),
+        return new AuthSession(lastUsedMs, Long.parseUnsignedLong(o.getString("discordUserId")),
                 o.getString("displayName"), o.getString("discriminator"), o.getString("avatarUrl"), guilds);
     }
 
@@ -276,6 +295,8 @@ final class SessionStore
     {
         String prefix = tempPrefix();
         int deleted = 0;
+        int stuck = 0;
+        String firstFailure = null;
         try (DirectoryStream<Path> leftovers = Files.newDirectoryStream(file.getParent(), p ->
         {
             String name = p.getFileName().toString();
@@ -284,8 +305,17 @@ final class SessionStore
         {
             for (Path leftover : leftovers)
             {
-                if (Files.deleteIfExists(leftover))
-                    deleted++;
+                // one that can't be deleted doesn't keep the others
+                try
+                {
+                    if (Files.deleteIfExists(leftover))
+                        deleted++;
+                }
+                catch (IOException | RuntimeException e)
+                {
+                    if (stuck++ == 0)
+                        firstFailure = e.toString();
+                }
             }
         }
         catch (NoSuchFileException noFolder)
@@ -294,8 +324,10 @@ final class SessionStore
         }
         catch (IOException | RuntimeException e)
         {
-            log.warn("Could not delete the temp files of unfinished saves next to {}: {}", file, e.toString());
+            log.warn("Could not look for the temp files of unfinished saves next to {}: {}", file, e.toString());
         }
+        if (stuck > 0)
+            log.warn("Could not delete {} temp file(s) of unfinished saves next to {}: {}", stuck, file, firstFailure);
         if (deleted > 0)
             log.info("Deleted {} temp file(s) of unfinished saves next to {}", deleted, file);
     }
@@ -362,10 +394,18 @@ final class SessionStore
         }
     }
 
+    /**
+     * How {@link #writeAndSync} opens the temp file that createTempFile just made (with O_EXCL): never through a
+     * symlink, should one be put in its place meanwhile (the write would truncate whatever it points to), and never
+     * making a file of its own.
+     */
+    static final Set<OpenOption> TEMP_WRITE_OPTIONS =
+            Set.of(StandardOpenOption.WRITE, StandardOpenOption.TRUNCATE_EXISTING, LinkOption.NOFOLLOW_LINKS);
+
     /** Writes the bytes and flushes them to the disk before the move, so the move never publishes a half-written file. */
-    private static void writeAndSync(Path temp, byte[] data) throws IOException
+    static void writeAndSync(Path temp, byte[] data) throws IOException
     {
-        try (FileChannel channel = FileChannel.open(temp, StandardOpenOption.WRITE, StandardOpenOption.TRUNCATE_EXISTING))
+        try (FileChannel channel = FileChannel.open(temp, TEMP_WRITE_OPTIONS))
         {
             ByteBuffer buffer = ByteBuffer.wrap(data);
             while (buffer.hasRemaining())
@@ -374,6 +414,10 @@ final class SessionStore
         }
     }
 
+    /**
+     * Moves the unreadable file aside to .bad. When that fails too, saving is turned off until the bot restarts, so the
+     * next save doesn't overwrite the file: sign-ins then last until the restart only.
+     */
     private void keepAside(String why)
     {
         Path bad = file.resolveSibling(file.getFileName() + ".bad");
@@ -385,7 +429,9 @@ final class SessionStore
         }
         catch (IOException | RuntimeException e)
         {
-            log.warn("Could not read {} ({}): starting with no saved web sign-ins; could not keep it as {} either ({})",
+            savingOff = true;
+            log.warn("Could not read {} ({}): starting with no saved web sign-ins; could not keep it as {} either ({}),"
+                    + " so no sign-in is saved until the bot restarts, and the file is left as it is",
                     file, why, bad.getFileName(), e.toString());
         }
     }

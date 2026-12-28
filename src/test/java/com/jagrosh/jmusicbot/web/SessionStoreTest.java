@@ -24,7 +24,9 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.FileSystems;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.PosixFilePermission;
 import java.security.MessageDigest;
 import java.time.Clock;
@@ -213,8 +215,13 @@ public class SessionStoreTest
     /** One saved session as the file holds it. */
     private static String entry(String id, String userId, String name) throws Exception
     {
+        return entry(id, userId, name, NOW);
+    }
+
+    private static String entry(String id, String userId, String name, long lastUsedMs) throws Exception
+    {
         return "{\"hash\":\"" + sha256Hex(id) + "\",\"discordUserId\":\"" + userId + "\",\"displayName\":\"" + name
-                + "\",\"discriminator\":\"0\",\"avatarUrl\":\"\",\"oauthGuildIds\":[\"111\"],\"lastUsedMs\":" + NOW + "}";
+                + "\",\"discriminator\":\"0\",\"avatarUrl\":\"\",\"oauthGuildIds\":[\"111\"],\"lastUsedMs\":" + lastUsedMs + "}";
     }
 
     @Test
@@ -288,6 +295,104 @@ public class SessionStoreTest
 
         assertEquals(List.of("other.tmp", SessionStore.FILE_NAME, SessionStore.FILE_NAME + ".bad"), filesInDir());
         assertNotNull(store.find(ID));
+    }
+
+    @Test
+    public void aLastUseBeforeTheEpochOrMoreThanADayAheadIsMalformed() throws Exception
+    {
+        String third = "0b1c2d3e-4f50-4a6b-8c7d-9e0f1a2b3c4d";
+        String fourth = "9a8b7c6d-5e4f-4a3b-9c2d-1e0f9a8b7c6d";
+        Files.write(file, ("{\"format\":1,\"sessions\":[" + entry(ID, "42", "Fred")
+                + "," + entry(OTHER_ID, "43", "Pal", NOW + DAY)          // a clock a day ahead: still fine
+                + "," + entry(third, "44", "Neg", -1)                    // before 1970
+                + "," + entry(fourth, "45", "Ahead", NOW + DAY + 1)      // further ahead than any clock is off
+                + "]}").getBytes(StandardCharsets.UTF_8));
+
+        SessionStore store = restarted();
+
+        assertNotNull(store.find(ID));
+        assertNotNull(store.find(OTHER_ID));
+        assertNull("a last use in the future made a session that never expires", store.find(fourth));
+        assertNull(store.find(third));
+        List<ILoggingEvent> warned = warnings();
+        assertEquals(1, warned.size());
+        assertTrue(warned.get(0).getFormattedMessage(),
+                warned.get(0).getFormattedMessage().startsWith("Skipped 2 unreadable web sign-in(s) in "));
+    }
+
+    @Test
+    public void aTempFileThatCannotBeDeletedDoesNotStopTheCleanup() throws Exception
+    {
+        // a "temp file" that can't be deleted: a folder with something in it
+        Path stuck = dir.resolve(SessionStore.FILE_NAME + ".5.tmp");
+        Files.createDirectory(stuck);
+        Files.write(stuck.resolve("in-the-way"), new byte[1]);
+        // leftovers named to come before it and after it in the listing
+        for (int i = 0; i < 10; i++)
+            Files.write(dir.resolve(SessionStore.FILE_NAME + "." + i + "1.tmp"), new byte[0]);
+
+        restarted();
+
+        assertEquals("the cleanup stopped at the one it couldn't delete",
+                List.of(SessionStore.FILE_NAME + ".5.tmp"), filesInDir());
+        assertEquals(1, warnings().size());
+    }
+
+    @Test
+    public void whenACorruptFileCannotBeKeptAsideNothingIsSavedOverIt() throws Exception
+    {
+        // the move to .bad can't replace a folder with something in it
+        Path bad = dir.resolve(SessionStore.FILE_NAME + ".bad");
+        Files.createDirectory(bad);
+        Files.write(bad.resolve("in-the-way"), new byte[1]);
+        Files.write(file, "{not json".getBytes(StandardCharsets.UTF_8));
+
+        SessionStore store = restarted();
+        store.put(ID, session(NOW, 42L, "Fred", Set.of(111L)));
+        assertNotNull("a sign-in works in memory", store.find(ID));
+        store.saveIfDirty(); // the hourly save
+        store.put(OTHER_ID, session(NOW, 43L, "Pal", Set.of(111L)));
+        assertTrue(store.remove(OTHER_ID));
+
+        assertArrayEquals("the unreadable file was saved over", "{not json".getBytes(StandardCharsets.UTF_8),
+                Files.readAllBytes(file));
+        assertEquals(List.of(SessionStore.FILE_NAME, SessionStore.FILE_NAME + ".bad"), filesInDir());
+        assertEquals("one warning, not one per save", 1, warnings().size());
+    }
+
+    @Test
+    public void theTempFileIsOpenedWithoutFollowingLinks()
+    {
+        // the temp file is made by createTempFile (O_EXCL); its write opens it again by path, which must not follow
+        // a symlink put there meanwhile, nor make a file of its own
+        assertTrue(SessionStore.TEMP_WRITE_OPTIONS.contains(LinkOption.NOFOLLOW_LINKS));
+        assertFalse(SessionStore.TEMP_WRITE_OPTIONS.contains(StandardOpenOption.CREATE));
+        assertFalse(SessionStore.TEMP_WRITE_OPTIONS.contains(StandardOpenOption.CREATE_NEW));
+    }
+
+    @Test
+    public void aSymlinkSwappedInAtTheTempPathIsNotFollowed() throws Exception
+    {
+        // Windows lets only some accounts make symlinks; POSIX systems always can
+        Assume.assumeTrue("no POSIX here", FileSystems.getDefault().supportedFileAttributeViews().contains("posix"));
+        Path victim = tmp.newFile("victim.txt").toPath(); // another file the bot's user may write
+        Files.write(victim, "keep me".getBytes(StandardCharsets.UTF_8));
+        SessionStore store = new SessionStore(file, clock, (temp, data) ->
+        {
+            // between the temp file's creation and its write, someone puts a symlink in its place
+            Files.delete(temp);
+            Files.createSymbolicLink(temp, victim);
+            SessionStore.writeAndSync(temp, data);
+        });
+        store.load();
+
+        store.put(ID, session(NOW, 42L, "Fred", Set.of(111L)));
+
+        assertEquals("the write followed the symlink", "keep me",
+                new String(Files.readAllBytes(victim), StandardCharsets.UTF_8));
+        assertFalse("the symlink was moved into place", Files.isSymbolicLink(file));
+        assertEquals("the symlink was left behind", List.of(), filesInDir());
+        assertNotNull("the sign-in still works in memory", store.find(ID));
     }
 
     @Test
