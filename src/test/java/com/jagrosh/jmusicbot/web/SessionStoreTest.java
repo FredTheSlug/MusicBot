@@ -1,0 +1,387 @@
+/*
+ * Copyright 2026 Fred (https://github.com/FredTheSlug/MusicBot).
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.jagrosh.jmusicbot.web;
+
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.classic.spi.ThrowableProxyUtil;
+import ch.qos.logback.core.read.ListAppender;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.FileSystems;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermission;
+import java.security.MessageDigest;
+import java.time.Clock;
+import java.time.Instant;
+import java.time.ZoneOffset;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.EnumSet;
+import java.util.List;
+import java.util.Set;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
+import org.json.JSONObject;
+import org.junit.After;
+import org.junit.Assume;
+import org.junit.Before;
+import org.junit.Rule;
+import org.junit.Test;
+import org.junit.rules.TemporaryFolder;
+import org.slf4j.LoggerFactory;
+import static org.junit.Assert.*;
+
+/**
+ * Web sign-ins are kept in web-sessions.json so a restart doesn't sign everyone out. The file holds the SHA-256 of
+ * each session id, never the id itself.
+ */
+public class SessionStoreTest
+{
+    private static final long NOW = 1_767_000_000_000L;
+    private static final long DAY = TimeUnit.DAYS.toMillis(1);
+    private static final String ID = "3f2b8c1e-7a4d-4e9b-9c21-5d6e7f8a9b0c";
+    private static final String OTHER_ID = "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d";
+    /** 18000000000000000000 is above Long.MAX_VALUE: as a signed long it is negative. */
+    private static final long BIG_GUILD = Long.parseUnsignedLong("18000000000000000000");
+
+    @Rule
+    public TemporaryFolder tmp = new TemporaryFolder();
+
+    private Path dir;
+    private Path file;
+    private final Clock clock = Clock.fixed(Instant.ofEpochMilli(NOW), ZoneOffset.UTC);
+    private Logger storeLog;
+    private ListAppender<ILoggingEvent> logged;
+
+    @Before
+    public void setUp() throws IOException
+    {
+        dir = tmp.newFolder("bot").toPath();
+        file = dir.resolve(SessionStore.FILE_NAME);
+        storeLog = (Logger) LoggerFactory.getLogger(SessionStore.class);
+        logged = new ListAppender<>();
+        logged.start();
+        storeLog.addAppender(logged);
+        storeLog.setLevel(Level.DEBUG);
+    }
+
+    @After
+    public void tearDown()
+    {
+        storeLog.detachAppender(logged);
+        storeLog.setLevel(null);
+    }
+
+    private static AuthSession session(long lastUsedMs, long userId, String name, Set<Long> guilds)
+    {
+        return new AuthSession(lastUsedMs, userId, name, "0", "https://cdn.example/avatar/" + userId + ".png", guilds);
+    }
+
+    private SessionStore restarted()
+    {
+        SessionStore store = new SessionStore(file, clock);
+        store.load();
+        return store;
+    }
+
+    private static String sha256Hex(String s) throws Exception
+    {
+        byte[] digest = MessageDigest.getInstance("SHA-256").digest(s.getBytes(StandardCharsets.UTF_8));
+        StringBuilder hex = new StringBuilder();
+        for (byte b : digest)
+            hex.append(String.format("%02x", b));
+        return hex.toString();
+    }
+
+    private String fileText() throws IOException
+    {
+        return new String(Files.readAllBytes(file), StandardCharsets.UTF_8);
+    }
+
+    private List<String> filesInDir() throws IOException
+    {
+        try (Stream<Path> list = Files.list(dir))
+        {
+            return list.map(p -> p.getFileName().toString()).sorted().collect(Collectors.toList());
+        }
+    }
+
+    @Test
+    public void savedSessionsComeBackAfterARestart()
+    {
+        SessionStore before = new SessionStore(file, clock);
+        before.load();
+        before.put(ID, session(NOW - DAY, 123456789012345678L, "Fred", Set.of(111L, BIG_GUILD)));
+
+        AuthSession back = restarted().find(ID);
+
+        assertNotNull("the sign-in is gone after a restart", back);
+        assertEquals(123456789012345678L, back.discordUserId);
+        assertEquals("Fred", back.displayName);
+        assertEquals("0", back.discriminator);
+        assertEquals("https://cdn.example/avatar/123456789012345678.png", back.avatarUrl);
+        assertEquals(Set.of(111L, BIG_GUILD), back.oauthGuildIds);
+    }
+
+    @Test
+    public void idsAreSavedAsUnsignedStrings() throws IOException
+    {
+        SessionStore store = new SessionStore(file, clock);
+        store.load();
+        store.put(ID, session(NOW, Long.parseUnsignedLong("17000000000000000000"), "Fred", Set.of(BIG_GUILD)));
+
+        JSONObject root = new JSONObject(fileText());
+        assertEquals(1, root.getInt("format"));
+        JSONObject saved = root.getJSONArray("sessions").getJSONObject(0);
+        assertEquals("17000000000000000000", saved.getString("discordUserId"));
+        assertEquals("18000000000000000000", saved.getJSONArray("oauthGuildIds").getString(0));
+        assertEquals(NOW, saved.getLong("lastUsedMs"));
+    }
+
+    @Test
+    public void theFileNeverHoldsTheSessionId() throws Exception
+    {
+        SessionStore store = new SessionStore(file, clock);
+        store.load();
+        store.put(ID, session(NOW, 42L, "Fred", Set.of(111L)));
+        store.put(OTHER_ID, session(NOW, 43L, "Pal", Set.of(111L)));
+
+        String text = fileText();
+        assertFalse("a usable session id is on disk", text.contains(ID));
+        assertFalse("a usable session id is on disk", text.contains(OTHER_ID));
+        assertTrue("the id's SHA-256 is missing", text.contains(sha256Hex(ID)));
+        assertTrue("the id's SHA-256 is missing", text.contains(sha256Hex(OTHER_ID)));
+    }
+
+    @Test
+    public void theSavedHashIsNotASessionId() throws Exception
+    {
+        SessionStore store = new SessionStore(file, clock);
+        store.load();
+        store.put(ID, session(NOW, 42L, "Fred", Set.of(111L)));
+
+        assertNull("the hash from the file signs in", restarted().find(sha256Hex(ID)));
+    }
+
+    @Test
+    public void expiredSessionsAreDroppedOnLoad() throws Exception
+    {
+        SessionStore before = new SessionStore(file, clock);
+        before.load();
+        before.put(ID, session(NOW - 31 * DAY, 42L, "Old", Set.of(111L)));
+        before.put(OTHER_ID, session(NOW - 29 * DAY, 43L, "Recent", Set.of(111L)));
+
+        SessionStore after = restarted();
+        after.saveIfDirty();
+
+        String text = fileText();
+        assertFalse("an expired session survived the load", text.contains(sha256Hex(ID)));
+        assertTrue(text.contains(sha256Hex(OTHER_ID)));
+        assertNull(after.find(ID));
+        assertNotNull(after.find(OTHER_ID));
+    }
+
+    @Test
+    public void aMissingFileStartsEmpty() throws IOException
+    {
+        SessionStore store = restarted();
+
+        assertNull(store.find(ID));
+        assertEquals("loading created a file", List.of(), filesInDir());
+        assertTrue("a missing file is not a problem", warnings().isEmpty());
+    }
+
+    @Test
+    public void aCorruptFileStartsEmptyAndIsKept() throws Exception
+    {
+        String valid = "{\"hash\":\"" + sha256Hex(ID) + "\",\"discordUserId\":\"42\",\"displayName\":\"Fred\","
+                + "\"discriminator\":\"0\",\"avatarUrl\":\"\",\"oauthGuildIds\":[\"111\"],\"lastUsedMs\":" + NOW + "}";
+        List<String> corrupt = Arrays.asList(
+                "{not json",
+                "",
+                "[]",
+                "{\"format\":2,\"sessions\":[]}",
+                "{\"format\":1}",
+                "{\"format\":1,\"sessions\":[" + valid + ",{\"hash\":\"zz\"}]}",
+                "{\"format\":1,\"sessions\":[" + valid.replace("\"42\"", "\"forty-two\"") + "]}");
+        for (String content : corrupt)
+        {
+            Files.deleteIfExists(dir.resolve(SessionStore.FILE_NAME + ".bad"));
+            Files.write(file, content.getBytes(StandardCharsets.UTF_8));
+            logged.list.clear();
+
+            SessionStore store = restarted();
+
+            assertNull(content, store.find(ID));
+            assertFalse(content, Files.exists(file));
+            assertArrayEquals(content, content.getBytes(StandardCharsets.UTF_8),
+                    Files.readAllBytes(dir.resolve(SessionStore.FILE_NAME + ".bad")));
+            assertEquals(content, 1, warnings().size());
+        }
+    }
+
+    @Test
+    public void afterACorruptFileTheNextSignInStartsAFreshFile() throws Exception
+    {
+        Files.write(file, "{not json".getBytes(StandardCharsets.UTF_8));
+        SessionStore store = restarted();
+
+        store.put(ID, session(NOW, 42L, "Fred", Set.of(111L)));
+
+        assertNotNull(restarted().find(ID));
+        assertArrayEquals("{not json".getBytes(StandardCharsets.UTF_8),
+                Files.readAllBytes(dir.resolve(SessionStore.FILE_NAME + ".bad")));
+    }
+
+    @Test
+    public void writesAreAtomic() throws Exception
+    {
+        AtomicBoolean failing = new AtomicBoolean(false);
+        AtomicReference<Path> tempUsed = new AtomicReference<>();
+        SessionStore store = new SessionStore(file, clock, (temp, data) ->
+        {
+            tempUsed.set(temp);
+            if (failing.get())
+            {
+                Files.write(temp, Arrays.copyOf(data, data.length / 2));
+                throw new IOException("disk full");
+            }
+            Files.write(temp, data);
+        });
+        store.load();
+        store.put(ID, session(NOW, 42L, "Fred", Set.of(111L)));
+        assertEquals("a temp file was left behind", List.of(SessionStore.FILE_NAME), filesInDir());
+        assertEquals("the temp file is not next to the real one", dir, tempUsed.get().getParent());
+        byte[] previous = Files.readAllBytes(file);
+
+        failing.set(true);
+        store.put(OTHER_ID, session(NOW, 43L, "Pal", Set.of(111L)));
+
+        assertArrayEquals("a failed write damaged the previous file", previous, Files.readAllBytes(file));
+        assertEquals("a failed write left its temp file", List.of(SessionStore.FILE_NAME), filesInDir());
+        assertNotNull("a failed write lost the sign-in in memory", store.find(OTHER_ID));
+
+        failing.set(false);
+        store.saveIfDirty();
+        assertTrue("the failed write was not retried", fileText().contains(sha256Hex(OTHER_ID)));
+    }
+
+    @Test
+    public void ownerOnlyPermissionsOnPosix() throws IOException
+    {
+        Assume.assumeTrue("no POSIX permissions here", FileSystems.getDefault().supportedFileAttributeViews().contains("posix"));
+        SessionStore store = new SessionStore(file, clock);
+        store.load();
+
+        store.put(ID, session(NOW, 42L, "Fred", Set.of(111L)));
+        assertEquals(EnumSet.of(PosixFilePermission.OWNER_READ, PosixFilePermission.OWNER_WRITE),
+                Files.getPosixFilePermissions(file));
+
+        store.put(OTHER_ID, session(NOW, 43L, "Pal", Set.of(111L)));
+        assertEquals(EnumSet.of(PosixFilePermission.OWNER_READ, PosixFilePermission.OWNER_WRITE),
+                Files.getPosixFilePermissions(file));
+    }
+
+    @Test
+    public void signOutIsSavedAtOnce() throws Exception
+    {
+        SessionStore store = new SessionStore(file, clock);
+        store.load();
+        store.put(ID, session(NOW, 42L, "Fred", Set.of(111L)));
+
+        assertTrue(store.remove(ID));
+
+        assertFalse(fileText().contains(sha256Hex(ID)));
+        assertNull(restarted().find(ID));
+        assertFalse("nothing to remove", store.remove(ID));
+    }
+
+    @Test
+    public void lastUseIsSavedByTheNextSaveIfDirty() throws Exception
+    {
+        SessionStore before = new SessionStore(file, clock);
+        before.load();
+        before.put(ID, session(NOW - 20 * DAY, 42L, "Fred", Set.of(111L)));
+
+        // used once now, 20 days after the last use; then the periodic save runs
+        SessionStore running = restarted();
+        assertNotNull(running.find(ID));
+        running.saveIfDirty();
+        assertEquals("the touch was not saved", NOW,
+                new JSONObject(fileText()).getJSONArray("sessions").getJSONObject(0).getLong("lastUsedMs"));
+
+        // 20 days later: without that touch the session would be 40 days old and gone
+        Clock later = Clock.fixed(Instant.ofEpochMilli(NOW + 20 * DAY), ZoneOffset.UTC);
+        SessionStore afterRestart = new SessionStore(file, later);
+        afterRestart.load();
+        assertNotNull("the touch was not saved", afterRestart.find(ID));
+    }
+
+    @Test
+    public void pruneDropsExpiredSessions() throws Exception
+    {
+        SessionStore store = new SessionStore(file, clock);
+        store.load();
+        store.put(ID, session(NOW - 31 * DAY, 42L, "Old", Set.of(111L)));
+        store.put(OTHER_ID, session(NOW, 43L, "Recent", Set.of(111L)));
+
+        store.prune();
+        store.saveIfDirty();
+
+        assertFalse(fileText().contains(sha256Hex(ID)));
+        assertTrue(fileText().contains(sha256Hex(OTHER_ID)));
+    }
+
+    @Test
+    public void nothingAboutIdsOrHashesIsLogged() throws Exception
+    {
+        SessionStore store = new SessionStore(file, clock, (temp, data) ->
+        {
+            throw new IOException("disk full at " + temp);
+        });
+        store.load();
+        store.put(ID, session(NOW, 42L, "Fred", Set.of(111L)));
+        store.find(ID);
+        store.remove(ID);
+        Files.write(file, ("{\"format\":1,\"sessions\":[{\"hash\":\"" + sha256Hex(ID) + "\"}]}")
+                .getBytes(StandardCharsets.UTF_8));
+        restarted();
+
+        assertFalse("nothing was logged: the test proves nothing", logged.list.isEmpty());
+        for (ILoggingEvent event : logged.list)
+        {
+            String line = event.getFormattedMessage()
+                    + (event.getThrowableProxy() == null ? "" : ThrowableProxyUtil.asString(event.getThrowableProxy()));
+            assertFalse(line, line.contains(ID));
+            assertFalse(line, line.contains(sha256Hex(ID)));
+        }
+    }
+
+    private List<ILoggingEvent> warnings()
+    {
+        List<ILoggingEvent> out = new ArrayList<>();
+        for (ILoggingEvent event : logged.list)
+            if (event.getLevel().isGreaterOrEqual(Level.WARN))
+                out.add(event);
+        return out;
+    }
+}

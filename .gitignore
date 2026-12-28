@@ -6,6 +6,11 @@
 /io/
 *.json
 *.txt
+# Web sign-ins (hashed session ids): the file (also covered by *.json), the copy kept when it is unreadable,
+# and a save's temp file if the bot stopped mid-save
+web-sessions.json
+web-sessions.json.bad
+web-sessions.json.*.tmp
 !config.txt.example
 !reference.conf
 .env

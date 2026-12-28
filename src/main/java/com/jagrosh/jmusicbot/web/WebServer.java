@@ -89,7 +89,6 @@ import org.json.JSONObject;
 public class WebServer
 {
     private static final Logger log = LoggerFactory.getLogger(WebServer.class);
-    private static final long SESSION_TTL_MS = TimeUnit.DAYS.toMillis(30);
     private static final int SESSION_COOKIE_MAX_AGE_SEC = (int) TimeUnit.DAYS.toSeconds(30);
     private static final long OAUTH_STATE_TTL_MS = TimeUnit.MINUTES.toMillis(10);
     private static final HttpClient HTTP = HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1).build();
@@ -103,35 +102,11 @@ public class WebServer
     private final Map<WsContext, WsPeer> wsPeers = new ConcurrentHashMap<>();
     private final LiveUpdates<WsContext> liveUpdates = new LiveUpdates<>(wsClients, wsSessions,
             ctx -> whoOf(wsSessions.get(ctx)), (ctx, code, reason) -> ctx.closeSession(code, reason));
-    private final Map<String, AuthSession> authSessions = new ConcurrentHashMap<>();
+    /** The web sign-ins, kept in web-sessions.json so a restart doesn't sign everyone out. */
+    private final SessionStore sessions;
     private final Map<String, Long> oauthPendingStates = new ConcurrentHashMap<>();
     private volatile ScheduledFuture<?> sessionCleanupTask;
     private volatile ExecutorService playlistImportPool;
-
-    private static final class AuthSession
-    {
-        static final String CTX_KEY = "webAuthSession";
-
-        volatile long lastUsedMs;
-        final long discordUserId;
-        final String displayName;
-        final String discriminator;
-        final String avatarUrl;
-        final Set<Long> oauthGuildIds;
-
-        AuthSession(long lastUsedMs, long discordUserId, String displayName, String discriminator, String avatarUrl, Set<Long> oauthGuildIds)
-        {
-            this.lastUsedMs = lastUsedMs;
-            this.discordUserId = discordUserId;
-            this.displayName = displayName;
-            this.discriminator = discriminator;
-            this.avatarUrl = avatarUrl != null ? avatarUrl : "";
-            if (oauthGuildIds == null || oauthGuildIds.isEmpty())
-                this.oauthGuildIds = Set.of();
-            else
-                this.oauthGuildIds = Collections.unmodifiableSet(new HashSet<>(oauthGuildIds));
-        }
-    }
 
     /**
      * A live-update connection as the log names it. Kept apart from wsClients and wsSessions: a connection dropped for a
@@ -153,9 +128,16 @@ public class WebServer
         return LiveUpdates.who(session == null ? null : session.displayName);
     }
 
+    /** Keeps the sign-ins in web-sessions.json in the bot's working directory, next to playcounts.json. */
     public WebServer(Bot bot)
     {
+        this(bot, new SessionStore(OtherUtil.getPath(SessionStore.FILE_NAME), Clock.systemUTC()));
+    }
+
+    WebServer(Bot bot, SessionStore sessions)
+    {
         this.bot = bot;
+        this.sessions = sessions;
     }
 
     /**
@@ -186,6 +168,8 @@ public class WebServer
 
     public void start()
     {
+        // before the first request: sign-ins from before a restart are good at once
+        sessions.load();
         int port = bot.getConfig().getWebPort();
         app = Javalin.create(config ->
         {
@@ -308,6 +292,8 @@ public class WebServer
             app.stop();
             app = null;
         }
+        // after the server has stopped, so no request touches a session after the save
+        sessions.saveIfDirty();
         if (playlistImportPool != null)
         {
             playlistImportPool.shutdownNow();
@@ -536,10 +522,12 @@ public class WebServer
             peer.guildId = wsClients.get(ctx);
     }
 
+    /** Hourly: drops expired sign-ins and saves the last-use times if anything changed. */
     private void pruneAuthSessions()
     {
         long now = System.currentTimeMillis();
-        authSessions.entrySet().removeIf(e -> now - e.getValue().lastUsedMs > SESSION_TTL_MS);
+        sessions.prune();
+        sessions.saveIfDirty();
         oauthPendingStates.entrySet().removeIf(e -> now - e.getValue() > OAUTH_STATE_TTL_MS);
     }
 
@@ -816,18 +804,13 @@ public class WebServer
     /** Looks up a live session by cookie value, then by bearer token; refreshes its last-used time. */
     private AuthSession findSession(String cookieValue, String bearerToken)
     {
-        long now = System.currentTimeMillis();
         for (String id : new String[]{cookieValue, bearerToken})
         {
             if (id == null || id.isEmpty())
                 continue;
-            AuthSession s = authSessions.get(id);
-            if (s != null && now - s.lastUsedMs <= SESSION_TTL_MS)
-            {
-                s.lastUsedMs = now;
+            AuthSession s = sessions.find(id);
+            if (s != null)
                 return s;
-            }
-            authSessions.remove(id);
         }
         return null;
     }
@@ -2222,7 +2205,7 @@ public class WebServer
                 return;
             }
             String sessionId = UUID.randomUUID().toString();
-            authSessions.put(sessionId, sessionUser);
+            sessions.put(sessionId, sessionUser);
             issueSessionCookie(ctx, sessionId);
             ctx.redirect("/web/index.html");
         }
@@ -2233,14 +2216,14 @@ public class WebServer
         }
     }
 
-    private void handleLogout(Context ctx)
+    void handleLogout(Context ctx)
     {
         String session = ctx.cookie("JMBSESSION");
-        if (session != null) authSessions.remove(session);
+        if (session != null) sessions.remove(session);
         String authHeader = ctx.header("Authorization");
         if (authHeader != null && authHeader.startsWith("Bearer "))
         {
-            authSessions.remove(authHeader.substring(7));
+            sessions.remove(authHeader.substring(7));
         }
         ctx.removeCookie("JMBSESSION", "/");
         ctx.json(Map.of("message", "Logged out"));
