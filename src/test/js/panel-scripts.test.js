@@ -861,6 +861,7 @@ function livePage() {
     wsPingTimer: null,
     wsPongTimer: null,
     wsReconnectTimer: null,
+    wsRefused: false,
     setTimeout: clock.setTimeout,
     clearTimeout: clock.clearTimeout,
     setInterval: clock.setInterval,
@@ -898,10 +899,10 @@ function livePage() {
       sock.readyState = FakeSocket.OPEN;
       if (sock.onopen) sock.onopen({});
     },
-    /** The bot or the network closes the socket (not the page). */
-    drop(sock) {
+    /** The bot or the network closes the socket (not the page); 1006 (connection lost) unless code says otherwise. */
+    drop(sock, code) {
       sock.readyState = FakeSocket.CLOSED;
-      if (sock.onclose) sock.onclose({ code: 1006, reason: '' });
+      if (sock.onclose) sock.onclose({ code: code || 1006, reason: '' });
     },
     advance(ms) {
       let left = ms;
@@ -1074,4 +1075,49 @@ test('comingBackIntoViewCatchesUp', () => {
   page.drop(page.sockets[2]);
   page.listeners.visibilitychange();
   assert.equal(page.sockets.length, 4, 'back in view with a closed socket: a new one at once');
+});
+
+test('aSocketTurnedAwayFor4401WaitsForTheSignIn', () => {
+  // 4401: the page isn't signed in (after a logout, or a bot restart that lost the logins). Trying again every 3 s
+  // would only be turned away again; the sign-in flow reconnects instead: a successful loadGuilds() calls
+  // ensureWebSocket()
+  const page = livePage();
+  page.run(panelListener("document.addEventListener('visibilitychange'"));
+  page.connect();
+  const sock = page.sockets[0];
+  page.open(sock);
+  page.advance(1000);
+  page.drop(sock, 4401);
+  page.advance(60000);
+  assert.equal(page.sockets.length, 1, 'no reconnect is scheduled');
+  assert.deepEqual(sock.sent, [], 'and no heartbeat goes on');
+  page.run('wsCatchUp()'); // back online
+  page.listeners.visibilitychange(); // back in view (it reads the server list again too)
+  assert.equal(page.sockets.length, 1, 'coming back does not try either');
+  assert.equal(page.calls.loadGuilds, 1, 'the server list is read, which reconnects once signed in');
+  page.connect(); // what a successful loadGuilds() does
+  assert.equal(page.sockets.length, 2, 'signed in again: connected again');
+  page.open(page.sockets[1]);
+  page.drop(page.sockets[1]); // and a plain drop after that comes back after 3 s, as before
+  page.advance(3000);
+  assert.equal(page.sockets.length, 3);
+  assert.match(panelFunction('loadGuilds'), /authRequired = false;[\s\S]*ensureWebSocket\(\)/,
+    'loadGuilds reconnects once it gets in');
+});
+
+test('aConnectingSocketIsLeftToConnect', () => {
+  // back in view or back online while the socket is still connecting (both fire on waking from sleep): it is left to
+  // connect, rather than replaced by a second connection
+  const page = livePage();
+  page.run(panelListener("document.addEventListener('visibilitychange'"));
+  page.connect();
+  const sock = page.sockets[0];
+  page.run('wsCatchUp()');
+  page.listeners.visibilitychange();
+  assert.equal(page.sockets.length, 1, 'still the one socket');
+  assert.equal(sock.closeCalls, 0);
+  assert.deepEqual(sock.sent, []);
+  assert.equal(page.calls.refreshAll, 0, 'its onopen catches the page up');
+  page.open(sock);
+  assert.equal(page.calls.refreshAll, 1);
 });

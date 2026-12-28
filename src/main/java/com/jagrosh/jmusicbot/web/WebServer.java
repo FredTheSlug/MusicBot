@@ -427,7 +427,8 @@ public class WebServer
      */
     public void broadcastAll(String type, Object data)
     {
-        liveUpdates.deliver(guildId -> true, (ctx, guildId) -> ctx.send(broadcastMessage(type, guildId, data)));
+        liveUpdates.deliver(guildId -> true,
+                (ctx, guildId, failed) -> LiveUpdates.sendText(ctx.session, broadcastMessage(type, guildId, data), failed));
     }
 
     /** The WebSocket text for one client: {@code {"type", "guildId", "data"}}, where data is real JSON, not a string of it. */
@@ -445,10 +446,13 @@ public class WebServer
         return session == null ? null : new PlaylistFile.Person(String.valueOf(session.discordUserId), session.displayName);
     }
 
-    /** Sends to the panels that watch guildId; one the message can't reach is closed (see {@link LiveUpdates}). */
+    /**
+     * Sends to the panels that watch guildId, without waiting for the writes; one the message can't reach is closed
+     * (see {@link LiveUpdates}).
+     */
     private void sendToGuildWsClients(String guildId, String json)
     {
-        liveUpdates.deliver(guildId::equals, (ctx, gid) -> ctx.send(json));
+        liveUpdates.deliver(guildId::equals, (ctx, gid, failed) -> LiveUpdates.sendText(ctx.session, json, failed));
     }
 
     /** Discord login is open to any Discord account, so only the owner and members of a guild the bot is in get a session. */

@@ -19,12 +19,18 @@ import ch.qos.logback.classic.Level;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
 import java.io.IOException;
+import java.lang.reflect.Proxy;
+import java.nio.channels.ClosedChannelException;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Consumer;
 import java.util.stream.Collectors;
+import org.eclipse.jetty.websocket.api.RemoteEndpoint;
+import org.eclipse.jetty.websocket.api.Session;
+import org.eclipse.jetty.websocket.api.WriteCallback;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
@@ -79,17 +85,40 @@ public class LiveUpdatesTest
     {
         logger.detachAppender(log);
         logger.setAdditive(additive);
+        logger.setLevel(null);
     }
 
-    /** Sends like a socket would; the names in broken throw instead, as a socket the bot can't reach does. */
+    /**
+     * Sends like a socket would; the names in broken throw at once instead, as a send on a socket that is already gone
+     * does. No send here reports a failure later: see {@link #later}.
+     */
     private LiveUpdates.Send<String> sender(String text, String... broken)
     {
         List<String> fails = List.of(broken);
-        return (socket, guildId) ->
+        return (socket, guildId, failed) ->
         {
             if (fails.contains(socket))
                 throw new IOException("Broken pipe");
             received.computeIfAbsent(socket, k -> new ArrayList<>()).add(text + "@" + guildId);
+        };
+    }
+
+    /** socket -> the failure callbacks of its sends that have not finished (see {@link #later}) */
+    private final Map<String, List<Consumer<Throwable>>> pending = new LinkedHashMap<>();
+
+    /**
+     * Sends that finish later, as Jetty's async send does: for the names in slow the send only queues (its callback is
+     * kept in {@link #pending}, and the test decides whether it ever fails); the others are written at once.
+     */
+    private LiveUpdates.Send<String> later(String text, String... slow)
+    {
+        List<String> queued = List.of(slow);
+        return (socket, guildId, failed) ->
+        {
+            if (queued.contains(socket))
+                pending.computeIfAbsent(socket, k -> new ArrayList<>()).add(failed);
+            else
+                received.computeIfAbsent(socket, k -> new ArrayList<>()).add(text + "@" + guildId);
         };
     }
 
@@ -172,7 +201,7 @@ public class LiveUpdatesTest
     public void aSocketThatClosedMeanwhileIsNotClosedAgain()
     {
         // the socket closed while the message was on its way: its close already took it out of the maps
-        live.deliver("100"::equals, (socket, guildId) ->
+        live.deliver("100"::equals, (socket, guildId, failed) ->
         {
             if ("bob".equals(socket))
             {
@@ -194,15 +223,125 @@ public class LiveUpdatesTest
         LiveUpdates.closed("Fred", "100", 1001, "");
         LiveUpdates.closed("Fred", "100", 1011, "Delivery failed");
         LiveUpdates.closed(LiveUpdates.who(null), null, 1006, null);
-        LiveUpdates.refused();
 
         assertEquals(List.of(
                 "Live updates: connected: Fred, server 100",
                 "Live updates: connected: anonymous, server none",
                 "Live updates: closed: Fred, server 100, code 1001",
                 "Live updates: closed: Fred, server 100, code 1011 (Delivery failed)",
-                "Live updates: closed: anonymous, server none, code 1006",
-                "Live updates: closed: authentication required"), lines(Level.INFO));
+                "Live updates: closed: anonymous, server none, code 1006"), lines(Level.INFO));
+    }
+
+    @Test
+    public void aRefusedConnectionIsLoggedAtDebugOnly()
+    {
+        // a signed-out page may try again and again: that is no news at the default level
+        logger.setLevel(Level.DEBUG);
+        LiveUpdates.refused();
+
+        assertEquals(List.of("Live updates: closed: authentication required"), lines(Level.DEBUG));
+        assertEquals(List.of(), lines(Level.INFO));
+    }
+
+    @Test
+    public void aFailureReportedLaterDropsAndClosesExactlyOnce()
+    {
+        // Jetty queues the messages; when the connection breaks it fails every one still queued, one callback each
+        live.deliver("100"::equals, later("player", "bob"));
+        live.deliver("100"::equals, later("queue", "bob"));
+        live.deliver(guildId -> true, later("playlists", "bob"));
+        assertEquals(3, pending.get("bob").size());
+        assertEquals("nothing is dropped while its messages are on their way", List.of(), closed);
+        assertTrue(clients.containsKey("bob"));
+
+        pending.get("bob").forEach(failed -> failed.accept(new ClosedChannelException()));
+
+        assertEquals(List.of("bob 1011 Delivery failed"), closed);
+        assertFalse(clients.containsKey("bob"));
+        assertFalse(sessions.containsKey("bob"));
+        assertEquals(List.of("Live updates: delivery to Bob (server 100) failed, closing the connection: "
+                + "java.nio.channels.ClosedChannelException"), lines(Level.WARN));
+        assertEquals(Map.of("alice", "100", "carol", "100", "dave", "200"), clients);
+        assertEquals(Map.of("alice", "Alice", "dave", "Dave"), sessions);
+    }
+
+    @Test
+    public void aSlowClientDoesNotHoldUpTheOthers()
+    {
+        // bob's sends never finish (a half-dead connection): deliver doesn't wait for them, and bob isn't dropped
+        // for being slow; the others hear every message at once
+        live.deliver("100"::equals, later("player", "bob"));
+        live.deliver("100"::equals, later("queue", "bob"));
+
+        assertEquals(List.of("player@100", "queue@100"), received.get("alice"));
+        assertEquals(List.of("player@100", "queue@100"), received.get("carol"));
+        assertEquals(2, pending.get("bob").size());
+        assertEquals(List.of(), closed);
+        assertEquals(4, clients.size());
+        assertEquals(List.of(), lines(Level.WARN));
+    }
+
+    /** A Jetty session whose remote records the sends and the closes, and keeps each async send's callback. */
+    private static Session fakeSession(List<String> calls, List<WriteCallback> callbacks)
+    {
+        RemoteEndpoint remote = (RemoteEndpoint) Proxy.newProxyInstance(LiveUpdatesTest.class.getClassLoader(),
+                new Class<?>[]{RemoteEndpoint.class}, (proxy, method, args) ->
+                {
+                    if (args == null)
+                        throw new UnsupportedOperationException(method.getName());
+                    calls.add(method.getName() + "/" + args.length + " " + args[0]);
+                    if (args.length == 2 && args[1] instanceof WriteCallback)
+                        callbacks.add((WriteCallback) args[1]);
+                    return null;
+                });
+        return (Session) Proxy.newProxyInstance(LiveUpdatesTest.class.getClassLoader(), new Class<?>[]{Session.class},
+                (proxy, method, args) ->
+                {
+                    switch (method.getName())
+                    {
+                        case "getRemote":
+                            return remote;
+                        case "close":
+                            calls.add("close " + args[0] + " " + args[1]);
+                            return null;
+                        case "hashCode":
+                            return System.identityHashCode(proxy);
+                        case "equals":
+                            return proxy == args[0];
+                        case "toString":
+                            return "fake session";
+                        default:
+                            throw new UnsupportedOperationException(method.getName());
+                    }
+                });
+    }
+
+    @Test
+    public void theBotSendsWithJettysAsyncSendAndDropsOnItsFailure()
+    {
+        // as WebServer wires it: Jetty's sendString(text, WriteCallback), which returns at once, never the blocking
+        // sendString(text); a write that fails later closes the connection with 1011
+        List<String> calls = new ArrayList<>();
+        List<WriteCallback> callbacks = new ArrayList<>();
+        Session session = fakeSession(calls, callbacks);
+        Map<Session, String> watching = new ConcurrentHashMap<>(Map.of(session, "100"));
+        Map<Session, String> logins = new ConcurrentHashMap<>(Map.of(session, "Fred"));
+        LiveUpdates<Session> jetty = new LiveUpdates<>(watching, logins, s -> LiveUpdates.who(logins.get(s)),
+                (s, code, reason) -> s.close(code, reason));
+
+        jetty.deliver("100"::equals, (s, guildId, failed) -> LiveUpdates.sendText(s, "hello", failed));
+        assertEquals(List.of("sendString/2 hello"), calls);
+        callbacks.get(0).writeSuccess();
+        assertEquals("a write that went out changes nothing", 1, watching.size());
+
+        jetty.deliver("100"::equals, (s, guildId, failed) -> LiveUpdates.sendText(s, "again", failed));
+        callbacks.get(1).writeFailed(new IOException("Connection reset"));
+
+        assertEquals(List.of("sendString/2 hello", "sendString/2 again", "close 1011 Delivery failed"), calls);
+        assertEquals(Map.of(), watching);
+        assertEquals(Map.of(), logins);
+        assertEquals(List.of("Live updates: delivery to Fred (server 100) failed, closing the connection: "
+                + "java.io.IOException: Connection reset"), lines(Level.WARN));
     }
 
     @Test

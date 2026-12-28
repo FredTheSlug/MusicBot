@@ -10207,6 +10207,9 @@
         var wsPingTimer = null;
         var wsPongTimer = null;
         var wsReconnectTimer = null;
+        // The bot turned the socket away (4401: not signed in). Trying again would only be turned away again; the
+        // sign-in flow reconnects instead (a successful loadGuilds() calls ensureWebSocket()).
+        var wsRefused = false;
 
         function wsStopHeartbeat() {
             clearInterval(wsPingTimer);
@@ -10235,9 +10238,13 @@
             }, WS_PONG_WAIT_MS);
         }
 
-        /** Back in view, or back online: a socket that isn't open is replaced now; an open one is checked, and the view caught up. */
+        /**
+         * Back in view, or back online: a closed socket is replaced now; an open one is checked, and the view caught up.
+         * One still connecting is left to it (waking from sleep fires both events), and a refused one waits for the sign-in.
+         */
         function wsCatchUp() {
-            if (!currentGuild) return;
+            if (!currentGuild || wsRefused) return;
+            if (ws && ws.readyState === WebSocket.CONNECTING) return; // its onopen catches the page up
             if (!ws || ws.readyState !== WebSocket.OPEN) {
                 connectWS();
                 return;
@@ -10279,6 +10286,7 @@
             wsStopHeartbeat();
             clearTimeout(wsReconnectTimer);
             wsReconnectTimer = null;
+            wsRefused = false;
             if (ws) { wsForget(ws); ws = null; }
             if (!currentGuild) return;
             const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
@@ -10335,8 +10343,12 @@
             };
             // The bot or the network closed it: try again in a moment. A close the page asks for (another server, a
             // silent socket) takes this handler off first, so it can't start a reconnect loop.
-            ws.onclose = function() {
+            ws.onclose = function(e) {
                 wsStopHeartbeat();
+                if (e && e.code === 4401) {
+                    wsRefused = true; // not signed in: the sign-in flow reconnects
+                    return;
+                }
                 clearTimeout(wsReconnectTimer);
                 wsReconnectTimer = setTimeout(function() {
                     wsReconnectTimer = null;

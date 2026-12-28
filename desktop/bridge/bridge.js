@@ -24,6 +24,9 @@
   var reconnectTimer = null;
   var pingTimer = null;
   var pongTimer = null;
+  // The bot turned the socket away (4401: not signed in). Retrying would only be turned away again: refresh() connects
+  // once /api/me answers 200 (it asks on the heartbeat, and when the page comes back online or into view).
+  var refused = false;
   var lastPlayAt = 0;
 
   function invoke(cmd, args) {
@@ -123,6 +126,7 @@
       if (me.status === 401) { signedOut(); return; }
       snap.signedIn = true;
       snap.me = me.status === 200 ? me.body : null;
+      if (refused && me.status === 200) { connect(); return; } // signed in again: its onopen reads the rest
       if (!guildId) { reportState(); return; }
       var base = '/api/guild/' + encodeURIComponent(guildId);
       return Promise.all([getJson(base + '/nowplaying'), getJson(base + '/queue')]).then(function (res) {
@@ -165,8 +169,14 @@
     }, PONG_WAIT_MS);
   }
 
-  /** Back online, or the panel back in view: a socket that isn't open is replaced now; an open one is checked, and the state read again. */
+  /**
+   * Back online, or the panel back in view: a closed socket is replaced now; an open one is checked, and the state
+   * read again. One still connecting is left to it (waking from sleep fires both events); a refused one only asks
+   * whether we are signed in again.
+   */
   function catchUp() {
+    if (refused) { refresh(); return; }
+    if (ws && ws.readyState === WebSocket.CONNECTING) return; // its onopen reads the state
     if (!ws || ws.readyState !== WebSocket.OPEN) { connect(); return; }
     ping();
     refresh();
@@ -175,6 +185,7 @@
   function connect() {
     clearTimeout(reconnectTimer);
     stopHeartbeat();
+    refused = false;
     if (ws) {
       // let go of it first, so nothing it still does (opening late, a last message, its close) counts
       ws.onopen = null;
@@ -216,7 +227,12 @@
     ws.onclose = function (event) {
       stopHeartbeat();
       snap.connected = false;
-      if (event.code === 4401) snap.signedIn = false;
+      if (event.code === 4401) {
+        snap.signedIn = false;
+        refused = true; // no retry: refresh() connects once we are signed in again
+        reportState();
+        return;
+      }
       reportState();
       scheduleReconnect();
     };
@@ -292,7 +308,11 @@
     if (sel) sel.addEventListener('change', function () { if (selectedGuild() !== guildId) connect(); });
     // Same-document localStorage writes fire no 'storage' event, so watch the selection directly.
     setInterval(function () { if (selectedGuild() !== guildId) connect(); }, GUILD_POLL_MS);
-    setInterval(function () { reportState(); reportTheme(); }, HEARTBEAT_MS);
+    setInterval(function () {
+      reportState();
+      reportTheme();
+      if (refused) refresh(); // turned away: are we signed in again?
+    }, HEARTBEAT_MS);
     // Back online, or the panel back in view (after the PC slept, say): check the connection now, not at the next ping.
     window.addEventListener('online', catchUp);
     document.addEventListener('visibilitychange', function () { if (document.visibilityState === 'visible') catchUp(); });

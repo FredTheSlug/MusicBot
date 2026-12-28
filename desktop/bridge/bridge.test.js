@@ -12,10 +12,11 @@ const BRIDGE = fs.readFileSync(path.join(__dirname, 'bridge.js'), 'utf8');
 /**
  * A page with server 9 picked. reports = what the app was sent, in order; timers = pending setTimeouts; intervals =
  * the setIntervals; sockets = every WebSocket made, in order; listeners = the window's and document's, by event;
- * fetched = the paths asked for. opts.me = what /api/me answers once the socket opens (by default nothing ever answers).
+ * fetched = the paths asked for. opts.me = what /api/me answers once the socket opens (by default nothing ever answers);
+ * api.status = the status every request gets (401: signed out), which a test may change.
  */
 function loadBridge(opts) {
-  const me = opts && opts.me;
+  const api = { me: opts && opts.me, status: 200 };
   const reports = [];
   const sockets = [];
   const timers = [];
@@ -57,9 +58,10 @@ function loadBridge(opts) {
     WebSocket: FakeSocket,
     fetch: (url) => {
       fetched.push(url);
-      if (!me) return new Promise(() => {});
-      const body = url === '/api/me' ? me : {};
-      return Promise.resolve({ status: 200, ok: true, text: () => Promise.resolve(JSON.stringify(body)) });
+      const status = api.status;
+      if (status === 200 && !api.me) return new Promise(() => {});
+      const body = status !== 200 ? { error: 'Unauthorized' } : url === '/api/me' ? api.me : {};
+      return Promise.resolve({ status: status, ok: status === 200, text: () => Promise.resolve(JSON.stringify(body)) });
     },
     MutationObserver: class { observe() {} },
     setInterval: (fn, ms) => { const t = { fn, ms, live: true }; intervals.push(t); return t; },
@@ -70,8 +72,9 @@ function loadBridge(opts) {
   vm.createContext(sandbox);
   vm.runInContext(CORE, sandbox);
   vm.runInContext(BRIDGE, sandbox);
+  const settle = async () => { for (let i = 0; i < 10; i++) await new Promise((resolve) => setImmediate(resolve)); };
   return {
-    reports, timers, intervals, sockets, listeners, fetched, doc,
+    reports, timers, intervals, sockets, listeners, fetched, doc, api, settle,
     socket: sockets[0],
     /** Runs the timers that are waiting (what the clock would do), once. */
     tick() { timers.splice(0).filter((t) => t.live).forEach((t) => t.fn()); },
@@ -90,13 +93,13 @@ function loadBridge(opts) {
       const sock = sockets[sockets.length - 1];
       sock.readyState = FakeSocket.OPEN;
       sock.onopen();
-      for (let i = 0; i < 10; i++) await new Promise((resolve) => setImmediate(resolve));
+      await settle();
     },
-    /** The bot or the network closes the newest socket (not the bridge). */
-    drop() {
+    /** The bot or the network closes the newest socket (not the bridge); 1006 (connection lost) unless code says otherwise. */
+    drop(code) {
       const sock = sockets[sockets.length - 1];
       sock.readyState = FakeSocket.CLOSED;
-      sock.onclose({ code: 1006, reason: '' });
+      sock.onclose({ code: code || 1006, reason: '' });
     }
   };
 }
@@ -266,4 +269,69 @@ test('comingBackOnlineReconnects', async () => {
   assert.equal(page.sockets.length, 3, 'back in view with a closed socket: a new one now');
   page.tick();
   assert.equal(page.sockets.length, 3);
+});
+
+const HEARTBEAT_MS = 30000;
+
+test('aSocketTurnedAwayFor4401WaitsForTheSignIn', async () => {
+  // 4401: not signed in (a logout, or a bot restart that lost the logins). Retrying would only be turned away again,
+  // so the bridge waits until /api/me answers 200, which it asks on its 30 s heartbeat and when it comes back
+  const page = loadBridge({ me: ME });
+  await page.open();
+  page.api.status = 401;
+  page.drop(4401);
+  assert.equal(page.lastState().signedIn, false, 'the mini-player shows signed out');
+  assert.equal(page.lastState().connected, false);
+  assert.deepEqual(page.liveTimers(), [], 'no reconnect is scheduled');
+  page.tick();
+  assert.equal(page.sockets.length, 1, 'no loop');
+
+  // coming back online, or back in view, asks whether we are signed in rather than trying the socket
+  const asked = page.fetched.length;
+  page.listeners.online();
+  page.listeners.visibilitychange();
+  await page.settle();
+  assert.equal(page.sockets.length, 1);
+  assert.deepEqual(page.fetched.slice(asked), ['/api/me', '/api/me']);
+
+  // the heartbeat asks every 30 s while turned away
+  const heartbeat = page.liveIntervals(HEARTBEAT_MS);
+  assert.equal(heartbeat.length, 1);
+  heartbeat[0].fn();
+  await page.settle();
+  heartbeat[0].fn();
+  await page.settle();
+  assert.equal(page.sockets.length, 1, 'still signed out: still no socket');
+  assert.equal(page.fetched.filter((u) => u === '/api/me').length, 5, 'one question per heartbeat');
+
+  // signed in again (in the panel): the next heartbeat hears 200 and connects
+  page.api.status = 200;
+  heartbeat[0].fn();
+  await page.settle();
+  assert.equal(page.sockets.length, 2, 'connected again');
+  await page.open();
+  assert.equal(page.lastState().signedIn, true);
+  assert.equal(page.lastState().connected, true);
+  const questions = page.fetched.filter((u) => u === '/api/me').length;
+  heartbeat[0].fn();
+  await page.settle();
+  assert.equal(page.fetched.filter((u) => u === '/api/me').length, questions, 'signed in: the heartbeat asks nothing');
+
+  // and a plain drop after that backs off and retries, as before
+  page.drop();
+  assert.equal(page.liveTimers().length, 1);
+  page.tick();
+  assert.equal(page.sockets.length, 3);
+});
+
+test('aConnectingSocketIsLeftToConnect', () => {
+  // back online or back in view while the socket is still connecting (both fire on waking from sleep): it is left
+  // to connect, rather than replaced by a second connection
+  const page = loadBridge();
+  page.listeners.online();
+  page.listeners.visibilitychange();
+  assert.equal(page.sockets.length, 1, 'still the one socket');
+  assert.equal(page.socket.closed, false);
+  assert.deepEqual(page.socket.sent, []);
+  assert.deepEqual(page.fetched, [], 'nothing is read: its onopen does that');
 });
