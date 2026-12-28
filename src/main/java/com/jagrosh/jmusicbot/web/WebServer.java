@@ -99,6 +99,10 @@ public class WebServer
     private Javalin app;
     private final Map<WsContext, String> wsClients = new ConcurrentHashMap<>();
     private final Map<WsContext, AuthSession> wsSessions = new ConcurrentHashMap<>();
+    /** Who each live-update connection is and the server it watches, for the log; from its connect to its close. */
+    private final Map<WsContext, WsPeer> wsPeers = new ConcurrentHashMap<>();
+    private final LiveUpdates<WsContext> liveUpdates = new LiveUpdates<>(wsClients, wsSessions,
+            ctx -> whoOf(wsSessions.get(ctx)), (ctx, code, reason) -> ctx.closeSession(code, reason));
     private final Map<String, AuthSession> authSessions = new ConcurrentHashMap<>();
     private final Map<String, Long> oauthPendingStates = new ConcurrentHashMap<>();
     private volatile ScheduledFuture<?> sessionCleanupTask;
@@ -127,6 +131,26 @@ public class WebServer
             else
                 this.oauthGuildIds = Collections.unmodifiableSet(new HashSet<>(oauthGuildIds));
         }
+    }
+
+    /**
+     * A live-update connection as the log names it. Kept apart from wsClients and wsSessions: a connection dropped for a
+     * failed delivery leaves those at once, and the line about its close still says who it was and what it watched.
+     */
+    private static final class WsPeer
+    {
+        final String who;
+        volatile String guildId;
+
+        WsPeer(String who)
+        {
+            this.who = who;
+        }
+    }
+
+    private static String whoOf(AuthSession session)
+    {
+        return LiveUpdates.who(session == null ? null : session.displayName);
     }
 
     public WebServer(Bot bot)
@@ -186,21 +210,29 @@ public class WebServer
                     AuthSession session = findSession(ctx.cookie("JMBSESSION"), ctx.queryParam("token"));
                     if (session == null)
                     {
+                        LiveUpdates.refused();
                         ctx.closeSession(4401, "Authentication required");
                         return;
                     }
                     wsSessions.put(ctx, session);
                 }
+                WsPeer peer = new WsPeer(whoOf(wsSessions.get(ctx)));
+                wsPeers.put(ctx, peer);
                 subscribeWs(ctx, ctx.queryParam("guild"));
                 // Jetty closes idle sockets after 30 s. Protocol pings are answered by the
                 // browser itself, so this works even when a hidden page's timers are throttled.
                 ctx.enableAutomaticPings(15, TimeUnit.SECONDS);
+                LiveUpdates.connected(peer.who, peer.guildId);
             });
             ws.onClose(ctx ->
             {
                 ctx.disableAutomaticPings();
                 wsClients.remove(ctx);
                 wsSessions.remove(ctx);
+                // one turned away at connect (4401) has none: its line was written then
+                WsPeer peer = wsPeers.remove(ctx);
+                if (peer != null)
+                    LiveUpdates.closed(peer.who, peer.guildId, ctx.status(), ctx.reason());
             });
             ws.onMessage(ctx ->
             {
@@ -395,19 +427,7 @@ public class WebServer
      */
     public void broadcastAll(String type, Object data)
     {
-        List<WsContext> toRemove = new ArrayList<>();
-        wsClients.forEach((ctx, guildId) ->
-        {
-            try
-            {
-                ctx.send(broadcastMessage(type, guildId, data));
-            }
-            catch (Exception e)
-            {
-                toRemove.add(ctx);
-            }
-        });
-        toRemove.forEach(wsClients::remove);
+        liveUpdates.deliver(guildId -> true, (ctx, guildId) -> ctx.send(broadcastMessage(type, guildId, data)));
     }
 
     /** The WebSocket text for one client: {@code {"type", "guildId", "data"}}, where data is real JSON, not a string of it. */
@@ -425,24 +445,10 @@ public class WebServer
         return session == null ? null : new PlaylistFile.Person(String.valueOf(session.discordUserId), session.displayName);
     }
 
+    /** Sends to the panels that watch guildId; one the message can't reach is closed (see {@link LiveUpdates}). */
     private void sendToGuildWsClients(String guildId, String json)
     {
-        List<WsContext> toRemove = new ArrayList<>();
-        wsClients.forEach((ctx, gid) ->
-        {
-            if (gid.equals(guildId))
-            {
-                try
-                {
-                    ctx.send(json);
-                }
-                catch (Exception e)
-                {
-                    toRemove.add(ctx);
-                }
-            }
-        });
-        toRemove.forEach(wsClients::remove);
+        liveUpdates.deliver(guildId::equals, (ctx, gid) -> ctx.send(json));
     }
 
     /** Discord login is open to any Discord account, so only the owner and members of a guild the bot is in get a session. */
@@ -521,6 +527,9 @@ public class WebServer
             wsClients.put(ctx, guildId);
         else
             wsClients.remove(ctx);
+        WsPeer peer = wsPeers.get(ctx);
+        if (peer != null)
+            peer.guildId = wsClients.get(ctx);
     }
 
     private void pruneAuthSessions()
