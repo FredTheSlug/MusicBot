@@ -1,6 +1,17 @@
 {
   "notes": [
     {
+      "id": "2026-12-28",
+      "date": "2026-12-28",
+      "title": "Stay signed in, stay up to date",
+      "app": "0.8.0",
+      "items": [
+        { "area": "Panel", "text": "You stay signed in when the bot restarts. You only need to sign in again after 30 days without using the panel, or after you sign out." },
+        { "area": "Panel", "text": "The panel notices when its live connection has quietly stopped and reconnects by itself, so the song it shows stays current. It also catches up right away when you come back to the tab or your internet reconnects." },
+        { "area": "Mini-player", "text": "The mini-player does the same, so it no longer gets stuck on an old song until you restart the app. You need the updated app (0.8.0) for this." }
+      ]
+    },
+    {
       "id": "2026-11-07",
       "date": "2026-11-07",
       "title": "Spotify playlists play again",
